@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material_ui.dart';
+import 'package:flutter/material.dart';
 import 'package:sing_box/sing_box.dart';
 
 import 'server_repository.dart';
