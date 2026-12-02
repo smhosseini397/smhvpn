@@ -23,15 +23,25 @@ class ServerRepository {
     'wg',
   };
 
-  // Public MahsaFreeConfig feed first, followed by community fallbacks.
-  // MahsaNG's live encrypted Android backend is not a public subscription
-  // endpoint; this feed is the public Mahsa ecosystem source.
-  // Mirrors are included because raw.githubusercontent.com is not reachable
-  // from every network.
-  static const feeds = <String>[
+  // Public MahsaFreeConfig feeds. The mci/mtn files are Base64-encoded
+  // subscriptions; decodeFeed() converts them to individual share links.
+  // These are public Mahsa project feeds, not the encrypted private
+  // MahsaNG config_fetch API.
+  static const mahsaFeeds = <String>[
     'https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/main/app/sub.txt',
-    'https://cdn.jsdelivr.net/gh/mahsanet/MahsaFreeConfig@main/app/sub.txt',
-    // Censorship-resistant and broadly verified community pools.
+    'https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/main/mci/sub_1.txt',
+    'https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/main/mci/sub_2.txt',
+    'https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/main/mci/sub_3.txt',
+    'https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/main/mci/sub_4.txt',
+    'https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/main/mtn/sub_1.txt',
+    'https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/main/mtn/sub_2.txt',
+    'https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/main/mtn/sub_3.txt',
+    'https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/main/mtn/sub_4.txt',
+  ];
+
+  // Other public sources are used after Mahsa feeds as fallback.
+  static const feeds = <String>[
+    ...mahsaFeeds,
     'https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/iran.txt',
     'https://cdn.jsdelivr.net/gh/morpheusadam/v2ray-config@main/subs/bundles/iran.txt',
     'https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/verified/configs_base64.txt',
