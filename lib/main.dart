@@ -70,12 +70,18 @@ class _HomePageState extends State<HomePage> {
   StreamSubscription<SingBoxConnectionStatus>? _statusSubscription;
   StreamSubscription<SingBoxConnectionState>? _stateSubscription;
   StreamSubscription<SingBoxConnectionStats>? _statsSubscription;
+  StreamSubscription<dynamic>? _pingSubscription;
+  StreamSubscription<dynamic>? _groupsSubscription;
   SingBoxConnectionStatus _status = SingBoxConnectionStatus.disconnected;
   String _message = 'برای اتصال، دکمه را لمس کنید.';
   String _download = '0 B/s';
   String _upload = '0 B/s';
   int _serverCount = 0;
   List<String> _serverLinks = <String>[];
+  List<dynamic> _serverConfigs = <dynamic>[];
+  final ValueNotifier<Map<String, String>> _pingResults =
+      ValueNotifier<Map<String, String>>(<String, String>{});
+  bool _pinging = false;
   bool _refreshingServers = false;
   bool _busy = false;
   bool _userRequestedDisconnect = false;
@@ -93,6 +99,24 @@ class _HomePageState extends State<HomePage> {
       if (state.error != null && state.error!.isNotEmpty) {
         setState(() => _message = _friendlyError(state.error!));
       }
+    });
+    _groupsSubscription = _vpn.watchGroups().listen((groups) {
+      final updated = Map<String, String>.from(_pingResults.value);
+      for (final group in groups) {
+        for (final item in group.items) {
+          final delay = item.urlTestDelay;
+          if (delay != null && delay > 0) {
+            final tag = item.tag.toString();
+            updated[tag] = 'Proxy $delay ms';
+            for (final server in _serverConfigs) {
+              if (server.name.toString() == tag) {
+                updated[server.id.toString()] = 'Proxy $delay ms';
+              }
+            }
+          }
+        }
+      }
+      _pingResults.value = updated;
     });
     _statsSubscription = _vpn.watchConnectionStats().listen((stats) {
       if (!mounted) return;
@@ -174,18 +198,10 @@ class _HomePageState extends State<HomePage> {
     if (_refreshingServers || _busy) return;
     setState(() {
       _refreshingServers = true;
-      _message = 'در حال دریافت فهرست سرورهای عمومی…';
+      _message = 'در حال دریافت سرورهای عمومی از چند منبع و آینه…';
     });
     try {
-      final links = await _servers.fetchLinks(limit: 120);
-      if (!mounted) return;
-      setState(() {
-        _serverLinks = links;
-        _serverCount = links.length;
-        _message = links.isEmpty
-            ? 'از منابع عمومی سروری دریافت نشد؛ اتصال اینترنت یا دسترسی به منابع را بررسی کنید.'
-            : '${links.length} سرور دریافت شد. برای اتصال دکمه را بزنید.';
-      });
+      await _loadServerList();
     } catch (e) {
       if (mounted) setState(() => _message = _friendlyError(e.toString()));
     } finally {
@@ -193,23 +209,91 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  String _serverLabel(String link) {
+  Future<void> _loadServerList() async {
+    final links = await _servers.fetchLinks(limit: 80);
+    if (!mounted) return;
+    if (links.isEmpty) {
+      _pingResults.value = <String, String>{};
+      setState(() {
+        _serverLinks = <String>[];
+        _serverConfigs = <dynamic>[];
+        _serverCount = 0;
+        _message = 'از هیچ‌کدام از منابع عمومی پاسخ قابل استفاده دریافت نشد. احتمالاً دسترسی شبکه به مخازن یا آینه‌ها مسدود است.';
+      });
+      return;
+    }
+
+    if (_status != SingBoxConnectionStatus.connected) {
+      await _vpn.clearServerConfigs(subscriptionId: 'smh-public');
+    }
+    final imported = await _vpn.importServerConfigs(
+      links.join('\n'),
+      subscriptionId: 'smh-public',
+    );
+    if (!mounted) return;
+
+    setState(() {
+      _serverLinks = links;
+      _serverConfigs = imported;
+      _serverCount = imported.length;
+      _message = imported.isEmpty
+          ? '${links.length} لینک دریافت شد، اما موتور sing-box هیچ‌کدام را نپذیرفت.'
+          : '${imported.length} سرور قابل‌خواندن دریافت شد؛ در حال سنجش تأخیر…';
+    });
+    if (imported.isNotEmpty) _startPingTests(imported);
+  }
+
+  void _startPingTests(List<dynamic> servers) {
+    _pingSubscription?.cancel();
+    _pingResults.value = <String, String>{};
+    final throughProxy = _status == SingBoxConnectionStatus.connected;
+    setState(() => _pinging = true);
     try {
-      final uri = Uri.parse(link);
-      final fragment = Uri.decodeComponent(uri.fragment).trim();
-      if (fragment.isNotEmpty) return fragment;
-      return uri.host.isNotEmpty ? uri.host : uri.scheme.toUpperCase();
+      _pingSubscription = _vpn.pingServers(servers, concurrency: 8).listen(
+        (result) {
+          final updated = Map<String, String>.from(_pingResults.value);
+          final value = result.success
+              ? '${throughProxy ? 'Proxy' : 'TCP'} ${result.ping} ms'
+              : (throughProxy ? 'HTTP ناموفق' : 'TCP ناموفق');
+          updated[result.serverId.toString()] = value;
+          for (final server in _serverConfigs) {
+            if (server.id.toString() == result.serverId.toString()) {
+              updated[server.name.toString()] = value;
+              break;
+            }
+          }
+          _pingResults.value = updated;
+        },
+        onError: (_) {
+          if (mounted) setState(() => _pinging = false);
+        },
+        onDone: () {
+          if (mounted) setState(() => _pinging = false);
+        },
+      );
     } catch (_) {
-      return 'سرور عمومی';
+      if (mounted) setState(() => _pinging = false);
     }
   }
 
-  String _serverProtocol(String link) => link.split('://').first.toUpperCase();
+  Future<void> _runRealUrlTest() async {
+    try {
+      await _vpn.urlTest(SingBoxConfigBuilder.proxyTag);
+    } catch (_) {
+      // The live group stream still reports any latency values it has.
+    }
+  }
 
   Future<void> _showServerList() async {
-    if (_serverLinks.isEmpty) {
+    if (_serverConfigs.isEmpty) {
       await _refreshServers();
-      if (!mounted || _serverLinks.isEmpty) return;
+      if (!mounted) return;
+    }
+    if (_serverConfigs.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(_message)),
+      );
+      return;
     }
     if (!mounted) return;
     showModalBottomSheet<void>(
@@ -225,7 +309,7 @@ class _HomePageState extends State<HomePage> {
                 padding: const EdgeInsets.fromLTRB(18, 18, 12, 10),
                 child: Row(
                   children: [
-                    Expanded(child: Text('سرورهای عمومی (${_serverLinks.length})',
+                    Expanded(child: Text('سرورهای عمومی (${_serverConfigs.length})',
                         style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold))),
                     IconButton(
                       tooltip: 'به‌روزرسانی',
@@ -242,25 +326,40 @@ class _HomePageState extends State<HomePage> {
               const Divider(height: 1),
               Expanded(
                 child: ListView.separated(
-                  itemCount: _serverLinks.length,
+                  itemCount: _serverConfigs.length,
                   separatorBuilder: (_, __) => const Divider(height: 1, indent: 58),
                   itemBuilder: (context, index) {
-                    final link = _serverLinks[index];
-                    return ListTile(
-                      leading: const CircleAvatar(
-                        backgroundColor: Color(0xFF263653),
-                        child: Icon(Icons.dns_rounded, color: Color(0xFF35D6A0)),
-                      ),
-                      title: Text(_serverLabel(link), maxLines: 1, overflow: TextOverflow.ellipsis),
-                      subtitle: Text(_serverProtocol(link)),
-                      trailing: const Icon(Icons.public, size: 18, color: Color(0xFF8290AC)),
+                    final server = _serverConfigs[index];
+                    final serverId = server.id.toString();
+                    final serverName = server.name?.toString().trim().isNotEmpty == true
+                        ? server.name.toString()
+                        : 'سرور عمومی ${index + 1}';
+                    return ValueListenableBuilder<Map<String, String>>(
+                      valueListenable: _pingResults,
+                      builder: (context, pings, _) {
+                        final ping = pings[serverId] ?? pings[serverName];
+                        return ListTile(
+                          leading: const CircleAvatar(
+                            backgroundColor: Color(0xFF263653),
+                            child: Icon(Icons.dns_rounded, color: Color(0xFF35D6A0)),
+                          ),
+                          title: Text(serverName, maxLines: 1, overflow: TextOverflow.ellipsis),
+                          subtitle: Text(ping ?? (_pinging ? 'در حال سنجش پینگ…' : 'پینگ ثبت نشده')),
+                          trailing: ping == null
+                              ? const Icon(Icons.public, size: 18, color: Color(0xFF8290AC))
+                              : Text(ping, style: TextStyle(
+                                  color: ping.contains('ناموفق') ? Colors.orangeAccent : const Color(0xFF35D6A0),
+                                  fontWeight: FontWeight.bold,
+                                )),
+                        );
+                      },
                     );
                   },
                 ),
               ),
               const Padding(
                 padding: EdgeInsets.all(14),
-                child: Text('نمایش در فهرست به معنی سالم یا امن بودن سرور نیست؛ سرورهای عمومی ممکن است از کار افتاده باشند.',
+                child: Text('پینگ قبل از اتصال، TCP است؛ پس از اتصال، تأخیر واقعی HTTP از داخل پروکسی نمایش داده می‌شود. نمایش سرور به معنی سالم یا امن بودن دائمی آن نیست.',
                     textAlign: TextAlign.center, style: TextStyle(fontSize: 11, color: Color(0xFF9AA7C4))),
               ),
             ],
@@ -279,40 +378,23 @@ class _HomePageState extends State<HomePage> {
           : 'در حال دریافت سرورهای عمومی رایگان…';
     });
     try {
-      var links = _serverLinks;
-      if (links.isEmpty || automatic) {
-        links = await _servers.fetchLinks(limit: 120);
+      if (_serverConfigs.isEmpty || automatic) {
+        await _loadServerList();
       }
       if (!mounted) return;
-      setState(() {
-        _serverLinks = links;
-        _serverCount = links.length;
-      });
-      if (links.isEmpty) {
-        setState(() => _message =
-            'سرور عمومی در دسترس پیدا نشد. ممکن است منابع مسدود یا موقتاً قطع باشند.');
-        return;
-      }
-      setState(() => _message =
-          '${links.length} سرور دریافت شد؛ در حال تست و انتخاب خودکار…');
-
-      // Import through sing-box's own share-link parser. Unsupported or malformed
-      // entries are skipped by the plugin instead of poisoning the whole batch.
-      await _vpn.clearServerConfigs(subscriptionId: 'smh-public');
-      final imported = await _vpn.importServerConfigs(
-        links.join('\n'),
-        subscriptionId: 'smh-public',
-      );
+      final imported = _serverConfigs;
       if (imported.isEmpty) {
-        setState(() => _message = 'لینک دریافت شد اما هیچ کانفیگ قابل استفاده‌ای در آن نبود.');
+        setState(() => _message =
+            'هیچ سرور قابل استفاده‌ای دریافت نشد. منابع عمومی یا دسترسی اینترنت را بررسی کنید.');
         return;
       }
       setState(() => _message =
-          '${imported.length} سرور معتبر شد؛ در حال تست و انتخاب خودکار…');
-      // sing-box creates a selector with an automatic URL-test member.
+          '${imported.length} سرور آماده شد؛ در حال اتصال و سنجش تأخیر واقعی…');
+      // sing-box builds an automatic URL-test group and chooses the best
+      // reachable outbound. The group stream supplies real proxy latency.
       await _vpn.connectToServers(
         imported,
-        timeout: const Duration(seconds: 70),
+        timeout: const Duration(seconds: 90),
       );
       // Force all apps/domains through the tunnel. Rule mode can leave sites
       // outside the proxy and looks like a partially working VPN.
@@ -325,8 +407,14 @@ class _HomePageState extends State<HomePage> {
         setState(() {
           _status = SingBoxConnectionStatus.connected;
           _connectedAt = DateTime.now();
-          _message = 'اتصال برقرار شد؛ انتخاب سرور با sing-box انجام می‌شود.';
+          _message = 'تونل برقرار شد؛ در حال تست واقعی سرورها از داخل VPN…';
         });
+      }
+      _startPingTests(imported);
+      await _runRealUrlTest();
+      if (mounted) {
+        setState(() => _message =
+            'اتصال برقرار شد؛ پینگ Proxy برای سرورها در حال به‌روزرسانی است.');
       }
     } on SingBoxPermissionException {
       if (mounted) setState(() => _message = 'مجوز اتصال VPN در پنجره اندروید تأیید نشد.');
@@ -362,6 +450,9 @@ class _HomePageState extends State<HomePage> {
     _statusSubscription?.cancel();
     _stateSubscription?.cancel();
     _statsSubscription?.cancel();
+    _pingSubscription?.cancel();
+    _groupsSubscription?.cancel();
+    _pingResults.dispose();
     _servers.close();
     super.dispose();
   }
