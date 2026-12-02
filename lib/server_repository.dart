@@ -2,8 +2,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
-/// Fetches community-published share links. These endpoints are third-party,
-/// can change without notice, and their nodes are not operated by SMH VPN.
+/// Downloads public share links. Sources are third-party and may disappear.
 class ServerRepository {
   ServerRepository({http.Client? client}) : _client = client ?? http.Client();
 
@@ -24,44 +23,73 @@ class ServerRepository {
     'wg',
   };
 
-  // Mix of plain-text and Base64 subscriptions. Multiple independent sources
-  // are used because public repositories can be temporarily unavailable.
+  // These endpoints return node links, not indexes of subscription URLs.
+  // Mirrors are included because raw.githubusercontent.com is not reachable
+  // from every network.
   static const feeds = <String>[
-    'https://raw.githubusercontent.com/ermaozi/get_subscribe/main/subscribe/v2ray.txt',
+    // Censorship-resistant pool first, followed by broadly verified pools.
+    'https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/iran.txt',
+    'https://cdn.jsdelivr.net/gh/morpheusadam/v2ray-config@main/subs/bundles/iran.txt',
+    'https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/verified/configs_base64.txt',
+    'https://cdn.jsdelivr.net/gh/0xRadikal/Free-v2ray-Configs@main/verified/configs_base64.txt',
+    'https://raw.githubusercontent.com/3000S-HTTP/sNSub/main/output/best59_base64.txt',
+    'https://cdn.jsdelivr.net/gh/3000S-HTTP/sNSub@main/output/best59_base64.txt',
+    'https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/best.txt',
+    'https://cdn.jsdelivr.net/gh/morpheusadam/v2ray-config@main/subs/bundles/best.txt',
+    'https://raw.githubusercontent.com/chaishpish/free_server_v2ray/main/%40TFMTProto',
     'https://raw.githubusercontent.com/mahdibland/V2RayAggregator/master/sub/sub_merge.txt',
     'https://raw.githubusercontent.com/Pawdroid/Free-servers/main/sub',
     'https://raw.githubusercontent.com/ripaojiedian/freenode/main/sub',
     'https://raw.githubusercontent.com/peasoft/NoMoreWalls/master/list.txt',
   ];
 
-  Future<List<String>> fetchLinks({int limit = 120}) async {
+  Future<List<String>> fetchLinks({int limit = 200}) async {
     final unique = <String>{};
-    // Fetch feeds in parallel so one slow/dead source cannot delay all others.
     final responses = await Future.wait(feeds.map(_fetchOne));
+
+    // First pass: prioritize verified / best bundles before broad aggregators.
     for (final body in responses) {
       if (body == null || body.isEmpty) continue;
-      for (final line in decodeFeed(body).split(RegExp(r'\r?\n'))) {
-        final link = line.trim().replaceFirst('\uFEFF', '');
-        if (isSupportedLink(link)) unique.add(link);
+      final decoded = decodeFeed(body);
+      for (final rawLine in decoded.split(RegExp(r'\r?\n'))) {
+        final line = _cleanLine(rawLine);
+        if (isSupportedLink(line)) unique.add(line);
         if (unique.length >= limit) return unique.take(limit).toList();
       }
     }
-    return unique.take(limit).toList();
+    return unique.toList(growable: false);
   }
 
   Future<String?> _fetchOne(String source) async {
     try {
       final response = await _client
-          .get(Uri.parse(source), headers: const {
-            'User-Agent': 'SMH-VPN/1.1',
-            'Accept': 'text/plain,*/*',
-          })
-          .timeout(const Duration(seconds: 12));
+          .get(
+            Uri.parse(source),
+            headers: const {
+              'User-Agent': 'SMH-VPN/1.2 (Android)',
+              'Accept': 'text/plain, application/octet-stream, */*',
+              'Cache-Control': 'no-cache',
+            },
+          )
+          .timeout(const Duration(seconds: 18));
       if (response.statusCode < 200 || response.statusCode >= 300) return null;
-      return response.body;
+      final body = response.body;
+      // Reject HTML error pages and GitHub rate-limit messages.
+      final lower = body.trimLeft().toLowerCase();
+      if (lower.startsWith('<!doctype html') || lower.startsWith('<html')) return null;
+      if (lower.contains('api rate limit exceeded')) return null;
+      return body;
     } catch (_) {
       return null;
     }
+  }
+
+  static String _cleanLine(String raw) {
+    var line = raw.replaceFirst('\uFEFF', '').trim();
+    if (line.startsWith('`') && line.endsWith('`') && line.length > 1) {
+      line = line.substring(1, line.length - 1).trim();
+    }
+    return line;
   }
 
   static String decodeFeed(String body) {
@@ -72,27 +100,35 @@ class ServerRepository {
       r'^(vless|vmess|trojan|ss|shadowsocks|hysteria2?|hy2|tuic|anytls|wireguard|wg)://',
       caseSensitive: false,
     );
-    if (trimmed.split(RegExp(r'\r?\n')).any((line) => uriPattern.hasMatch(line.trim()))) {
-      return trimmed;
+    final lines = trimmed.split(RegExp(r'\r?\n'));
+    if (lines.any((line) => uriPattern.hasMatch(_cleanLine(line)))) {
+      return lines.map(_cleanLine).where((line) => line.isNotEmpty).join('\n');
     }
 
-    // First try the common whole-file Base64 subscription format.
-    final whole = _tryBase64(trimmed.replaceAll(RegExp(r'\s+'), ''));
+    // Most subscription endpoints encode the complete file as Base64.
+    final compact = trimmed.replaceAll(RegExp(r'\s+'), '');
+    final whole = _tryBase64(compact);
     if (whole != null && whole.contains('://')) return whole;
 
-    // Some aggregators publish one Base64-encoded node per line.
+    // Others encode each share link separately, one per line.
     final decodedLines = <String>[];
-    for (final rawLine in trimmed.split(RegExp(r'\r?\n'))) {
-      final line = rawLine.trim();
-      if (line.isEmpty) continue;
+    for (final rawLine in lines) {
+      final line = _cleanLine(rawLine);
+      if (line.isEmpty || line.startsWith('#') || line.startsWith('//')) continue;
       final decoded = _tryBase64(line.replaceAll(RegExp(r'\s+'), ''));
-      decodedLines.add(decoded != null && decoded.contains('://') ? decoded : line);
+      if (decoded != null && decoded.contains('://')) {
+        decodedLines.addAll(decoded.split(RegExp(r'\r?\n')).map(_cleanLine));
+      } else if (uriPattern.hasMatch(line)) {
+        decodedLines.add(line);
+      }
     }
     return decodedLines.join('\n');
   }
 
   static String? _tryBase64(String value) {
-    if (value.length < 16 || !RegExp(r'^[A-Za-z0-9_+/=-]+$').hasMatch(value)) return null;
+    if (value.length < 12 || !RegExp(r'^[A-Za-z0-9_+/=-]+$').hasMatch(value)) {
+      return null;
+    }
     try {
       final normalized = base64.normalize(value.replaceAll('-', '+').replaceAll('_', '/'));
       return utf8.decode(base64.decode(normalized));
