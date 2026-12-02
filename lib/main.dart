@@ -1,3 +1,4 @@
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -474,9 +475,7 @@ class _HomePageState extends State<HomePage> {
                     ],
                   ),
                 ),
-
                 const Divider(height: 1),
-
                 Expanded(
                   child: ListView.separated(
                     itemCount: _serverConfigs.length,
@@ -488,8 +487,7 @@ class _HomePageState extends State<HomePage> {
                       final serverId = server.id.toString();
 
                       final serverName =
-                          server.name?.toString().trim().isNotEmpty ==
-                                  true
+                          server.name.toString().trim().isNotEmpty
                               ? server.name.toString()
                               : 'سرور عمومی ${index + 1}';
 
@@ -514,8 +512,7 @@ class _HomePageState extends State<HomePage> {
                               final navigator =
                                   Navigator.of(sheetContext);
 
-                              if (server.name == null ||
-                                  server.name.toString().trim().isEmpty) {
+                              if (server.name.toString().trim().isEmpty) {
                                 messenger.showSnackBar(
                                   const SnackBar(
                                     content: Text(
@@ -625,7 +622,6 @@ class _HomePageState extends State<HomePage> {
                     },
                   ),
                 ),
-
                 const Padding(
                   padding: EdgeInsets.all(14),
                   child: Text(
@@ -862,9 +858,7 @@ class _HomePageState extends State<HomePage> {
                   ),
                 ],
               ),
-
               const Spacer(),
-
               Container(
                 width: 230,
                 height: 230,
@@ -909,9 +903,7 @@ class _HomePageState extends State<HomePage> {
                   ),
                 ),
               ),
-
               const SizedBox(height: 28),
-
               Text(
                 _isConnected
                     ? 'متصل'
@@ -922,9 +914,7 @@ class _HomePageState extends State<HomePage> {
                   color: accent,
                 ),
               ),
-
               const SizedBox(height: 10),
-
               Text(
                 _message,
                 textAlign: TextAlign.center,
@@ -934,9 +924,7 @@ class _HomePageState extends State<HomePage> {
                   fontSize: 13,
                 ),
               ),
-
               const SizedBox(height: 18),
-
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
@@ -978,9 +966,7 @@ class _HomePageState extends State<HomePage> {
                   ),
                 ],
               ),
-
               const Spacer(),
-
               Row(
                 children: [
                   Expanded(
@@ -1000,9 +986,7 @@ class _HomePageState extends State<HomePage> {
                   ),
                 ],
               ),
-
               const SizedBox(height: 22),
-
               SizedBox(
                 width: double.infinity,
                 height: 60,
@@ -1028,9 +1012,7 @@ class _HomePageState extends State<HomePage> {
                   ),
                 ),
               ),
-
               const SizedBox(height: 16),
-
               const Text(
                 'سرورهای عمومی متعلق به اشخاص ثالث هستند؛ پایداری، حریم خصوصی و رایگان‌بودن دائمی آن‌ها تضمین نمی‌شود.',
                 textAlign: TextAlign.center,
