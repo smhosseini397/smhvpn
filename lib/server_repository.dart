@@ -23,11 +23,15 @@ class ServerRepository {
     'wg',
   };
 
-  // These endpoints return node links, not indexes of subscription URLs.
+  // Public MahsaFreeConfig feed first, followed by community fallbacks.
+  // MahsaNG's live encrypted Android backend is not a public subscription
+  // endpoint; this feed is the public Mahsa ecosystem source.
   // Mirrors are included because raw.githubusercontent.com is not reachable
   // from every network.
   static const feeds = <String>[
-    // Censorship-resistant pool first, followed by broadly verified pools.
+    'https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/main/app/sub.txt',
+    'https://cdn.jsdelivr.net/gh/mahsanet/MahsaFreeConfig@main/app/sub.txt',
+    // Censorship-resistant and broadly verified community pools.
     'https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/iran.txt',
     'https://cdn.jsdelivr.net/gh/morpheusadam/v2ray-config@main/subs/bundles/iran.txt',
     'https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/verified/configs_base64.txt',
