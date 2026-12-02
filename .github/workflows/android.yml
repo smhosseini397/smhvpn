@@ -104,7 +104,7 @@ jobs:
         run: |
           flutter build apk \
             --release \
-            --split-per-abi
+            
 
       # بررسی فایل های خروجی
       - name: Verify APK Files
