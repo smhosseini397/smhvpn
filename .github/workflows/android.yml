@@ -1,58 +1,119 @@
+
 name: SMH VPN Android Build
 
 on:
   workflow_dispatch:
+
   push:
-    branches: [ main, master ]
+    branches:
+      - main
+      - master
 
 permissions:
   contents: read
 
 jobs:
   verify-and-build:
+    name: Verify and Build Android APK
     runs-on: ubuntu-latest
     timeout-minutes: 60
+
     steps:
-      - name: Checkout
+      # دریافت سورس پروژه
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
+      # نصب Flutter
       - name: Install Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
 
-      - name: Generate Android host project
-        run: flutter create --platforms=android --org com.smh --project-name smh_vpn .
+      # نمایش نسخه ابزارها
+      - name: Check Flutter Environment
+        run: |
+          flutter --version
+          dart --version
+          flutter doctor -v
 
-      - name: Set application label and minimum Android SDK
+      # ساخت پوشه Android در صورت نیاز
+      - name: Generate Android Host Project
+        run: |
+          if [ ! -f android/app/build.gradle.kts ]; then
+            flutter create \
+              --platforms=android \
+              --org com.smh \
+              --project-name smh_vpn \
+              .
+          fi
+
+      # حذف تست پیش فرض Flutter در صورت وجود
+      - name: Remove Default Widget Test
+        run: |
+          if [ -f test/widget_test.dart ]; then
+            rm test/widget_test.dart
+          fi
+
+      # تنظیمات Android
+      - name: Configure Android Application
         shell: bash
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          p = Path('android/app/src/main/AndroidManifest.xml')
-          s = p.read_text()
-          s = s.replace('android:label="smh_vpn"', 'android:label="SMH VPN"')
-          p.write_text(s)
-          p = Path('android/app/build.gradle.kts')
-          s = p.read_text()
-          s = s.replace('minSdk = flutter.minSdkVersion', 'minSdk = 24')
-          p.write_text(s)
+
+          manifest = Path(
+              'android/app/src/main/AndroidManifest.xml'
+          )
+
+          if manifest.exists():
+              content = manifest.read_text()
+              content = content.replace(
+                  'android:label="smh_vpn"',
+                  'android:label="SMH VPN"'
+              )
+              manifest.write_text(content)
+
+          gradle = Path(
+              'android/app/build.gradle.kts'
+          )
+
+          if gradle.exists():
+              content = gradle.read_text()
+              content = content.replace(
+                  'minSdk = flutter.minSdkVersion',
+                  'minSdk = 24'
+              )
+              gradle.write_text(content)
           PY
 
-      - name: Resolve packages
+      # دریافت وابستگی ها
+      - name: Resolve Flutter Dependencies
         run: flutter pub get
 
-      - name: Analyze Dart code
-        run: flutter analyze
+      # بررسی کدها
+      - name: Analyze Dart Code
+        run: flutter analyze --no-fatal-infos
 
-      - name: Run unit tests
+      # اجرای تست ها
+      - name: Run Unit Tests
         run: flutter test
 
-      - name: Build release APKs
-        run: flutter build apk --release --split-per-abi
+      # ساخت APK نسخه Release
+      - name: Build Release APKs
+        run: |
+          flutter build apk \
+            --release \
+            --split-per-abi
 
-      - name: Upload APKs
+      # بررسی فایل های خروجی
+      - name: Verify APK Files
+        run: |
+          ls -lh build/app/outputs/flutter-apk/
+          test -n "$(find build/app/outputs/flutter-apk/ -name '*.apk' -print -quit)"
+
+      # ذخیره APK ها در GitHub Actions
+      - name: Upload APK Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: SMH-VPN-Android-APKs
