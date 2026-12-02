@@ -30,5 +30,18 @@ void main() {
       const payload = 'vless://uuid@node.example.net:443#one\ninvalid';
       expect(ServerRepository.decodeFeed(payload), payload);
     });
+
+    test('has direct node feeds and CDN mirrors', () {
+      expect(ServerRepository.feeds.any((url) => url.contains('cdn.jsdelivr.net')), isTrue);
+      expect(ServerRepository.feeds.any((url) => url.endsWith('/iran.txt')), isTrue);
+      expect(ServerRepository.feeds.any((url) => url.contains('best59_base64.txt')), isTrue);
+    });
+
+    test('cleans markdown-wrapped links before validation', () {
+      const link = 'vless://uuid@node.example.net:443#node';
+      final decoded = ServerRepository.decodeFeed('`$link`');
+      expect(decoded, link);
+      expect(ServerRepository.isSupportedLink(decoded), isTrue);
+    });
   });
 }
