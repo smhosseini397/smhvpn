@@ -1,0 +1,27 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:smh_vpn/server_repository.dart';
+
+void main() {
+  group('ServerRepository', () {
+    test('accepts supported share links and rejects unsupported schemes', () {
+      expect(ServerRepository.isSupportedLink('vless://id@example.org:443'), isTrue);
+      expect(ServerRepository.isSupportedLink('vmess://YWJj'), isTrue);
+      expect(ServerRepository.isSupportedLink('ss://YWVzLTEyOC1nY206cA@example.org:8388'), isTrue);
+      expect(ServerRepository.isSupportedLink('ssr://YWJj'), isFalse);
+      expect(ServerRepository.isSupportedLink('not-a-link'), isFalse);
+    });
+
+    test('decodes base64 subscription payloads', () {
+      const payload = 'vless://uuid@node.example.net:443#one\ntrojan://password@node2.example.net:443#two';
+      final encoded = base64.encode(utf8.encode(payload));
+      expect(ServerRepository.decodeFeed(encoded), payload);
+    });
+
+    test('leaves plain text feed intact', () {
+      const payload = 'vless://uuid@node.example.net:443#one\ninvalid';
+      expect(ServerRepository.decodeFeed(payload), payload);
+    });
+  });
+}
