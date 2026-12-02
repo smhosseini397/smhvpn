@@ -466,7 +466,7 @@ class _HomePageState extends State<HomePage> {
                     final serverId = server.id.toString();
 
                     final serverName =
-                        server.name?.toString().trim().isNotEmpty == true
+                        server.name.toString().trim().isNotEmpty
                             ? server.name.toString()
                             : 'سرور عمومی ${index + 1}';
 
