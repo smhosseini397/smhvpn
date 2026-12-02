@@ -1,9 +1,7 @@
-
 name: SMH VPN Android Build
 
 on:
   workflow_dispatch:
-
   push:
     branches:
       - main
@@ -19,25 +17,24 @@ jobs:
     timeout-minutes: 60
 
     steps:
-      # دریافت سورس پروژه
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      # نصب Flutter
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
       - name: Install Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
 
-      # نمایش نسخه ابزارها
       - name: Check Flutter Environment
         run: |
           flutter --version
           dart --version
           flutter doctor -v
 
-      # ساخت پوشه Android در صورت نیاز
       - name: Generate Android Host Project
         run: |
           if [ ! -f android/app/build.gradle.kts ]; then
@@ -48,24 +45,45 @@ jobs:
               .
           fi
 
-      # حذف تست پیش فرض Flutter در صورت وجود
+      - name: Install Android NDK (with retry)
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK_VERSION="28.2.13676358"
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+
+          for attempt in 1 2 3; do
+            echo "Installing Android NDK ${NDK_VERSION} (attempt ${attempt}/3)"
+            if "$SDKMANAGER" --install "ndk;${NDK_VERSION}"; then
+              if [ -f "${ANDROID_HOME}/ndk/${NDK_VERSION}/source.properties" ]; then
+                echo "NDK ${NDK_VERSION} installed successfully"
+                exit 0
+              fi
+            fi
+
+            echo "NDK installation was incomplete; cleaning partial download"
+            rm -rf "${ANDROID_HOME}/ndk/${NDK_VERSION}"
+            sleep 10
+          done
+
+          echo "Could not install Android NDK ${NDK_VERSION} after 3 attempts"
+          exit 1
+
       - name: Remove Default Widget Test
         run: |
           if [ -f test/widget_test.dart ]; then
             rm test/widget_test.dart
           fi
 
-      # تنظیمات Android
       - name: Configure Android Application
         shell: bash
         run: |
           python3 - <<'PY'
           from pathlib import Path
 
-          manifest = Path(
-              'android/app/src/main/AndroidManifest.xml'
-          )
-
+          manifest = Path('android/app/src/main/AndroidManifest.xml')
           if manifest.exists():
               content = manifest.read_text()
               content = content.replace(
@@ -74,10 +92,7 @@ jobs:
               )
               manifest.write_text(content)
 
-          gradle = Path(
-              'android/app/build.gradle.kts'
-          )
-
+          gradle = Path('android/app/build.gradle.kts')
           if gradle.exists():
               content = gradle.read_text()
               content = content.replace(
@@ -87,36 +102,27 @@ jobs:
               gradle.write_text(content)
           PY
 
-      # دریافت وابستگی ها
       - name: Resolve Flutter Dependencies
         run: flutter pub get
 
-      # بررسی کدها
       - name: Analyze Dart Code
         run: flutter analyze --no-fatal-infos
 
-      # اجرای تست ها
       - name: Run Unit Tests
         run: flutter test
 
-      # ساخت APK نسخه Release
-      - name: Build Release APKs
-        run: |
-          flutter build apk \
-            --release \
-            
+      - name: Build Single Universal APK
+        run: flutter build apk --release
 
-      # بررسی فایل های خروجی
-      - name: Verify APK Files
+      - name: Verify APK
         run: |
           ls -lh build/app/outputs/flutter-apk/
-          test -n "$(find build/app/outputs/flutter-apk/ -name '*.apk' -print -quit)"
+          test -f build/app/outputs/flutter-apk/app-release.apk
 
-      # ذخیره APK ها در GitHub Actions
-      - name: Upload APK Artifacts
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SMH-VPN-Android-APKs
-          path: build/app/outputs/flutter-apk/*.apk
+          name: SMH-VPN-Universal-APK
+          path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
           retention-days: 30
