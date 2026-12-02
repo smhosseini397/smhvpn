@@ -3,6 +3,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:sing_box/sing_box.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'server_repository.dart';
 
@@ -104,6 +105,12 @@ class _HomePageState extends State<HomePage> {
 
   bool _manualServerSelection = false;
 
+  bool _includeMahsa = true;
+  bool _includeOtherFree = true;
+  List<String> _customInputs = <String>[];
+  late Future<void> _settingsReady;
+  Completer<void>? _pingCompleter;
+
   DateTime? _connectedAt;
 
   Timer? _reconnectTimer;
@@ -113,6 +120,7 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
 
+    _settingsReady = _loadPreferences();
     _status = _vpn.status;
 
     _statusSubscription =
@@ -164,6 +172,144 @@ class _HomePageState extends State<HomePage> {
     });
 
     _requestNotificationPermission();
+  }
+
+  Future<void> _loadPreferences() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() {
+      _includeMahsa = prefs.getBool('includeMahsa') ?? true;
+      _includeOtherFree = prefs.getBool('includeOtherFree') ?? true;
+      _customInputs = prefs.getStringList('customVpnInputs') ?? <String>[];
+    });
+  }
+
+  Future<void> _savePreferences() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('includeMahsa', _includeMahsa);
+    await prefs.setBool('includeOtherFree', _includeOtherFree);
+    await prefs.setStringList('customVpnInputs', _customInputs);
+  }
+
+  Future<void> _showSettings() async {
+    await _settingsReady;
+    if (!mounted) return;
+
+    var includeMahsa = _includeMahsa;
+    var includeOther = _includeOtherFree;
+    final inputs = List<String>.from(_customInputs);
+    final controller = TextEditingController();
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          backgroundColor: const Color(0xFF141C30),
+          title: const Text('تنظیمات منابع سرور'),
+          content: SizedBox(
+            width: 420,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('کانفیگ‌های رایگان مهسا'),
+                    subtitle: const Text('MahsaFreeConfig؛ شامل MCI و MTN'),
+                    value: includeMahsa,
+                    onChanged: (value) => setDialogState(() => includeMahsa = value),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('سایر کانفیگ‌های رایگان'),
+                    subtitle: const Text('منابع عمومی مستقل دیگر'),
+                    value: includeOther,
+                    onChanged: (value) => setDialogState(() => includeOther = value),
+                  ),
+                  const Divider(),
+                  const Text(
+                    'افزودن لینک کانفیگ یا لینک ساب',
+                    style: TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: controller,
+                    minLines: 1,
+                    maxLines: 3,
+                    decoration: InputDecoration(
+                      hintText: 'https://... یا vless://... یا متن Base64',
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                      suffixIcon: IconButton(
+                        tooltip: 'افزودن',
+                        icon: const Icon(Icons.add_circle_outline),
+                        onPressed: () {
+                          final value = controller.text.trim();
+                          if (value.isEmpty) return;
+                          setDialogState(() {
+                            if (!inputs.contains(value)) inputs.add(value);
+                            controller.clear();
+                          });
+                        },
+                      ),
+                    ),
+                  ),
+                  if (inputs.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Text('لینک‌های اضافه‌شده (${inputs.length})'),
+                    const SizedBox(height: 6),
+                    ...inputs.asMap().entries.map((entry) => Card(
+                      color: const Color(0xFF1B2942),
+                      child: ListTile(
+                        dense: true,
+                        title: Text(
+                          entry.value,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          textDirection: TextDirection.ltr,
+                        ),
+                        trailing: IconButton(
+                          icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+                          onPressed: () => setDialogState(() => inputs.removeAt(entry.key)),
+                        ),
+                      ),
+                    )),
+                  ],
+                  const SizedBox(height: 8),
+                  const Text(
+                    'لینک ساب باید از طریق اینترنت گوشی قابل دریافت باشد. لینک‌های خصوصی یا نیازمند ورود ممکن است قابل واردکردن نباشند.',
+                    style: TextStyle(fontSize: 11, color: Color(0xFF9AA7C4), height: 1.5),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('انصراف'),
+            ),
+            FilledButton(
+              onPressed: () async {
+                setState(() {
+                  _includeMahsa = includeMahsa;
+                  _includeOtherFree = includeOther;
+                  _customInputs = List<String>.from(inputs);
+                  _manualServerSelection = false;
+                  _selectedServerId = null;
+                  _selectedServerName = null;
+                });
+                await _savePreferences();
+                if (dialogContext.mounted) Navigator.pop(dialogContext);
+                if (mounted) await _refreshServers();
+              },
+              child: const Text('ذخیره و دریافت سرورها'),
+            ),
+          ],
+        ),
+      ),
+    );
+    controller.dispose();
   }
 
   Future<void> _requestNotificationPermission() async {
@@ -268,11 +414,12 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _refreshServers() async {
     if (_refreshingServers || _busy) return;
+    await _settingsReady;
 
     setState(() {
       _refreshingServers = true;
       _message =
-          'در حال دریافت سرورهای عمومی از چند منبع و آینه…';
+          'در حال دریافت سرورها از منابع فعال و لینک‌های شخصی…';
     });
 
     try {
@@ -293,7 +440,12 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _loadServerList() async {
-    final links = await _servers.fetchLinks(limit: 80);
+    final links = await _servers.fetchLinks(
+      limit: 160,
+      includeMahsa: _includeMahsa,
+      includeOther: _includeOtherFree,
+      customInputs: _customInputs,
+    );
 
     if (!mounted) return;
 
@@ -341,6 +493,11 @@ class _HomePageState extends State<HomePage> {
 
   void _startPingTests(List<SingBoxServerConfig> servers) {
     _pingSubscription?.cancel();
+    final previousPingCompleter = _pingCompleter;
+    if (previousPingCompleter != null && !previousPingCompleter.isCompleted) {
+      previousPingCompleter.complete();
+    }
+    _pingCompleter = Completer<void>();
 
     _pingResults.value = <String, String>{};
 
@@ -383,6 +540,7 @@ class _HomePageState extends State<HomePage> {
           _pingResults.value = updated;
         },
         onError: (_) {
+          if (!(_pingCompleter?.isCompleted ?? true)) _pingCompleter!.complete();
           if (mounted) {
             setState(() {
               _pinging = false;
@@ -390,6 +548,7 @@ class _HomePageState extends State<HomePage> {
           }
         },
         onDone: () {
+          if (!(_pingCompleter?.isCompleted ?? true)) _pingCompleter!.complete();
           if (mounted) {
             setState(() {
               _pinging = false;
@@ -398,12 +557,31 @@ class _HomePageState extends State<HomePage> {
         },
       );
     } catch (_) {
+      if (!(_pingCompleter?.isCompleted ?? true)) _pingCompleter!.complete();
       if (mounted) {
         setState(() {
           _pinging = false;
         });
       }
     }
+  }
+
+  SingBoxServerConfig? _lowestPingServer(List<SingBoxServerConfig> servers) {
+    SingBoxServerConfig? best;
+    var bestMs = 1 << 30;
+    for (final server in servers) {
+      final value = _pingResults.value[server.id.toString()] ??
+          _pingResults.value[server.name.toString()];
+      if (value == null || value.contains('ناموفق')) continue;
+      final match = RegExp(r'(\d+)\s*ms').firstMatch(value);
+      if (match == null) continue;
+      final ms = int.tryParse(match.group(1) ?? '');
+      if (ms != null && ms > 0 && ms < bestMs) {
+        bestMs = ms;
+        best = server;
+      }
+    }
+    return best;
   }
 
   Future<void> _runRealUrlTest() async {
@@ -452,7 +630,7 @@ class _HomePageState extends State<HomePage> {
                     children: [
                       Expanded(
                         child: Text(
-                          'سرورهای عمومی (${_serverConfigs.length})',
+                          'سرورها (${_serverConfigs.length})',
                           style: const TextStyle(
                             fontSize: 17,
                             fontWeight: FontWeight.bold,
@@ -643,13 +821,14 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _connect({bool automatic = false}) async {
     if (_busy || !mounted) return;
+    await _settingsReady;
 
     setState(() {
       _busy = true;
 
       _message = automatic
           ? 'تلاش برای اتصال مجدد…'
-          : 'در حال دریافت سرورهای عمومی رایگان…';
+          : 'در حال دریافت سرورها و انتخاب کم‌پینگ‌ترین گزینه…';
     });
 
     try {
@@ -664,7 +843,7 @@ class _HomePageState extends State<HomePage> {
       if (imported.isEmpty) {
         setState(() {
           _message =
-              'هیچ سرور قابل استفاده‌ای دریافت نشد. منابع عمومی یا دسترسی اینترنت را بررسی کنید.';
+              'هیچ سرور قابل استفاده‌ای دریافت نشد. منابع فعال، لینک‌ها یا دسترسی اینترنت را بررسی کنید.';
         });
 
         return;
@@ -675,16 +854,38 @@ class _HomePageState extends State<HomePage> {
             '${imported.length} سرور آماده شد؛ در حال اتصال و سنجش تأخیر واقعی…';
       });
 
-      if (_manualServerSelection &&
-          _selectedServerId != null) {
+      if (_manualServerSelection && _selectedServerId != null) {
         await _vpn.setActiveServerConfig(_selectedServerId!);
-
         await _vpn.connectToActiveServer();
       } else {
-        await _vpn.connectToServers(
-          imported,
-          timeout: const Duration(seconds: 90),
-        );
+        // Wait for the TCP ping batch so the app can explicitly choose the
+        // lowest-latency reachable node instead of relying on list order.
+        final pingCompleter = _pingCompleter;
+        if (pingCompleter != null && !pingCompleter.isCompleted) {
+          try {
+            await pingCompleter.future.timeout(const Duration(seconds: 35));
+          } catch (_) {
+            // Continue with the best result available so far.
+          }
+        }
+        final fastest = _lowestPingServer(imported);
+        if (fastest != null) {
+          await _vpn.setActiveServerConfig(fastest.id.toString());
+          await _vpn.connectToActiveServer();
+          if (mounted) {
+            setState(() {
+              _selectedServerId = fastest.id.toString();
+              _selectedServerName = fastest.name.toString();
+              _manualServerSelection = false;
+              _message = 'در حال اتصال به کم‌پینگ‌ترین سرور: ${fastest.name}';
+            });
+          }
+        } else {
+          await _vpn.connectToServers(
+            imported,
+            timeout: const Duration(seconds: 90),
+          );
+        }
       }
 
       try {
@@ -851,10 +1052,14 @@ class _HomePageState extends State<HomePage> {
                     ],
                   ),
                   const Spacer(),
-                  Icon(
-                    Icons.wifi_tethering_rounded,
-                    color: accent,
-                    size: 24,
+                  IconButton(
+                    tooltip: 'تنظیمات منابع و افزودن کانفیگ',
+                    onPressed: _showSettings,
+                    icon: Icon(
+                      Icons.tune_rounded,
+                      color: accent,
+                      size: 25,
+                    ),
                   ),
                 ],
               ),
