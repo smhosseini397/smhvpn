@@ -2,7 +2,8 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
-/// Downloads public share links. Sources are third-party and may disappear.
+/// Fetches public MahsaNet feeds, other public feeds, and user supplied
+/// subscription/share links. It does not access MahsaNG's private backend.
 class ServerRepository {
   ServerRepository({http.Client? client}) : _client = client ?? http.Client();
 
@@ -23,10 +24,7 @@ class ServerRepository {
     'wg',
   };
 
-  // Public MahsaFreeConfig feeds. The mci/mtn files are Base64-encoded
-  // subscriptions; decodeFeed() converts them to individual share links.
-  // These are public Mahsa project feeds, not the encrypted private
-  // MahsaNG config_fetch API.
+  /// Public community feeds used by MahsaNG's free-config feature.
   static const mahsaFeeds = <String>[
     'https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/main/app/sub.txt',
     'https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/main/mci/sub_1.txt',
@@ -39,9 +37,8 @@ class ServerRepository {
     'https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/main/mtn/sub_4.txt',
   ];
 
-  // Other public sources are used after Mahsa feeds as fallback.
-  static const feeds = <String>[
-    ...mahsaFeeds,
+  /// Other independent public community feeds.
+  static const otherFeeds = <String>[
     'https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/iran.txt',
     'https://cdn.jsdelivr.net/gh/morpheusadam/v2ray-config@main/subs/bundles/iran.txt',
     'https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/verified/configs_base64.txt',
@@ -57,21 +54,57 @@ class ServerRepository {
     'https://raw.githubusercontent.com/peasoft/NoMoreWalls/master/list.txt',
   ];
 
-  Future<List<String>> fetchLinks({int limit = 200}) async {
-    final unique = <String>{};
-    final responses = await Future.wait(feeds.map(_fetchOne));
+  /// Backward-compatible name used by the repository tests.
+  static const feeds = otherFeeds;
 
-    // First pass: prioritize verified / best bundles before broad aggregators.
-    for (final body in responses) {
-      if (body == null || body.isEmpty) continue;
-      final decoded = decodeFeed(body);
-      for (final rawLine in decoded.split(RegExp(r'\r?\n'))) {
-        final line = _cleanLine(rawLine);
-        if (isSupportedLink(line)) unique.add(line);
-        if (unique.length >= limit) return unique.take(limit).toList();
+  Future<List<String>> fetchLinks({
+    int limit = 200,
+    bool includeMahsa = true,
+    bool includeOther = true,
+    List<String> customInputs = const <String>[],
+  }) async {
+    final unique = <String>{};
+
+    // Import user-provided links first so a large public feed cannot push
+    // the user's own servers out of the result limit.
+    for (final input in customInputs) {
+      final value = input.trim();
+      if (value.isEmpty) continue;
+      final uri = Uri.tryParse(value);
+      if (uri != null &&
+          (uri.scheme == 'https' || uri.scheme == 'http') &&
+          uri.host.isNotEmpty) {
+        final body = await _fetchOne(value);
+        if (body != null) _addDecoded(unique, body, limit);
+      } else {
+        _addDecoded(unique, value, limit);
+      }
+      if (unique.length >= limit) {
+        return unique.take(limit).toList(growable: false);
       }
     }
-    return unique.toList(growable: false);
+
+    final sources = <String>[
+      if (includeMahsa) ...mahsaFeeds,
+      if (includeOther) ...otherFeeds,
+    ];
+    final responses = await Future.wait(sources.map(_fetchOne));
+    for (final body in responses) {
+      if (body == null || body.isEmpty) continue;
+      _addDecoded(unique, body, limit);
+      if (unique.length >= limit) break;
+    }
+
+    return unique.take(limit).toList(growable: false);
+  }
+
+  void _addDecoded(Set<String> unique, String body, int limit) {
+    final decoded = decodeFeed(body);
+    for (final rawLine in decoded.split(RegExp(r'\r?\n'))) {
+      final line = _cleanLine(rawLine);
+      if (isSupportedLink(line)) unique.add(line);
+      if (unique.length >= limit) return;
+    }
   }
 
   Future<String?> _fetchOne(String source) async {
@@ -80,7 +113,7 @@ class ServerRepository {
           .get(
             Uri.parse(source),
             headers: const {
-              'User-Agent': 'SMH-VPN/1.2 (Android)',
+              'User-Agent': 'SMH-VPN/1.3 (Android)',
               'Accept': 'text/plain, application/octet-stream, */*',
               'Cache-Control': 'no-cache',
             },
@@ -88,7 +121,6 @@ class ServerRepository {
           .timeout(const Duration(seconds: 18));
       if (response.statusCode < 200 || response.statusCode >= 300) return null;
       final body = response.body;
-      // Reject HTML error pages and GitHub rate-limit messages.
       final lower = body.trimLeft().toLowerCase();
       if (lower.startsWith('<!doctype html') || lower.startsWith('<html')) return null;
       if (lower.contains('api rate limit exceeded')) return null;
@@ -119,12 +151,10 @@ class ServerRepository {
       return lines.map(_cleanLine).where((line) => line.isNotEmpty).join('\n');
     }
 
-    // Most subscription endpoints encode the complete file as Base64.
     final compact = trimmed.replaceAll(RegExp(r'\s+'), '');
     final whole = _tryBase64(compact);
     if (whole != null && whole.contains('://')) return whole;
 
-    // Others encode each share link separately, one per line.
     final decodedLines = <String>[];
     for (final rawLine in lines) {
       final line = _cleanLine(rawLine);
