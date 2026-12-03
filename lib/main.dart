@@ -70,7 +70,7 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
+class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final SingBox _vpn = SingBox.instance;
   final ServerRepository _servers = ServerRepository();
 
@@ -119,13 +119,17 @@ class _HomePageState extends State<HomePage> {
   DateTime? _connectedAt;
 
   Timer? _reconnectTimer;
+  bool _needsRefreshOnResume = false;
+  DateTime? _lastSuccessfulServerRefresh;
   int _reconnectAttempts = 0;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
 
     _settingsReady = _loadPreferences();
+    _startAutomaticServerRefresh();
     _status = _vpn.status;
 
     _statusSubscription =
@@ -179,6 +183,32 @@ class _HomePageState extends State<HomePage> {
     });
 
     _requestNotificationPermission();
+  }
+
+  void _startAutomaticServerRefresh() {
+    // Fetch feeds once whenever the app is opened. No periodic background timer.
+    unawaited(() async {
+      await _settingsReady;
+      if (!mounted) return;
+      await _refreshServers(automatic: true);
+    }());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      _needsRefreshOnResume = true;
+      return;
+    }
+
+    if (state == AppLifecycleState.resumed &&
+        mounted &&
+        _needsRefreshOnResume) {
+      _needsRefreshOnResume = false;
+      if (!_busy && !_refreshingServers) {
+        unawaited(_refreshServers(automatic: true));
+      }
+    }
   }
 
   Future<void> _loadPreferences() async {
@@ -386,6 +416,19 @@ class _HomePageState extends State<HomePage> {
         status == SingBoxConnectionStatus.disconnected &&
         !_userRequestedDisconnect) {
       _scheduleReconnect();
+    } else if (wasConnected &&
+        status == SingBoxConnectionStatus.disconnected &&
+        _userRequestedDisconnect) {
+      // Refresh only after a deliberate disconnect; never replace the server
+      // list while the active tunnel is running.
+      Future<void>.delayed(const Duration(seconds: 2), () {
+        if (mounted &&
+            _status == SingBoxConnectionStatus.disconnected &&
+            !_busy &&
+            !_refreshingServers) {
+          unawaited(_refreshServers(automatic: true));
+        }
+      });
     }
   }
 
@@ -447,18 +490,38 @@ class _HomePageState extends State<HomePage> {
     await _connect();
   }
 
-  Future<void> _refreshServers() async {
+  Future<void> _refreshServers({bool automatic = false}) async {
     if (_refreshingServers || _busy) return;
+    if (_isConnected) {
+      if (!automatic && mounted) {
+        setState(() {
+          _message =
+              'برای جلوگیری از اختلال در اتصال فعال، به‌روزرسانی سرورها پس از قطع اتصال انجام می‌شود.';
+        });
+      }
+      return;
+    }
     await _settingsReady;
 
     setState(() {
       _refreshingServers = true;
-      _message =
-          'در حال دریافت سرورها از منابع فعال و لینک‌های شخصی…';
+      if (!automatic) {
+        _message =
+            'در حال دریافت سرورها از منابع فعال و لینک‌های شخصی…';
+      }
     });
 
     try {
       await _loadServerList();
+      if (mounted && _serverConfigs.isNotEmpty) {
+        _lastSuccessfulServerRefresh = DateTime.now();
+        if (automatic) {
+          setState(() {
+            _message =
+                '${_serverConfigs.length} سرور به‌روزرسانی شد؛ آخرین بررسی خودکار: ${_formatRefreshTime(_lastSuccessfulServerRefresh!)}';
+          });
+        }
+      }
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -474,6 +537,13 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  String _formatRefreshTime(DateTime time) {
+    final local = time.toLocal();
+    final hour = local.hour.toString().padLeft(2, '0');
+    final minute = local.minute.toString().padLeft(2, '0');
+    return '$hour:$minute';
+  }
+
   Future<void> _loadServerList() async {
     final links = await _servers.fetchLinks(
       limit: 160,
@@ -485,16 +555,12 @@ class _HomePageState extends State<HomePage> {
     if (!mounted) return;
 
     if (links.isEmpty) {
-      _pingResults.value = <String, String>{};
-
+      // A temporary feed/network failure must not erase the last usable list.
       setState(() {
-        _serverConfigs = <SingBoxServerConfig>[];
-        _serverCount = 0;
-
-        _message =
-            'از هیچ‌کدام از منابع عمومی پاسخ قابل استفاده دریافت نشد. احتمالاً دسترسی شبکه به مخازن یا آینه‌ها مسدود است.';
+        _message = _serverConfigs.isNotEmpty
+            ? 'به‌روزرسانی ناموفق بود؛ ${_serverConfigs.length} سرور قبلی حفظ شدند.'
+            : 'از هیچ‌کدام از منابع عمومی پاسخ قابل استفاده دریافت نشد. احتمالاً دسترسی شبکه به مخازن یا آینه‌ها مسدود است.';
       });
-
       return;
     }
 
@@ -1089,6 +1155,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void dispose() {
     _pingRunId++;
+    WidgetsBinding.instance.removeObserver(this);
     _reconnectTimer?.cancel();
 
     _statusSubscription?.cancel();
@@ -1119,166 +1186,236 @@ class _HomePageState extends State<HomePage> {
 
     return Scaffold(
       body: SafeArea(
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final screenWidth = constraints.maxWidth;
-            final screenHeight = constraints.maxHeight;
-            final horizontalPadding = (screenWidth * 0.055).clamp(12.0, 24.0);
-            final compact = screenHeight < 760 || screenWidth < 380;
-            final buttonSize = (screenWidth * 0.58)
-                .clamp(164.0, compact ? 205.0 : 230.0);
-            final innerButtonSize = buttonSize * 0.765;
-            final gap = compact ? 12.0 : 20.0;
-
-            return SingleChildScrollView(
-              physics: const BouncingScrollPhysics(),
-              child: ConstrainedBox(
-                constraints: BoxConstraints(minHeight: screenHeight),
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    horizontalPadding, compact ? 10 : 18,
-                    horizontalPadding, compact ? 12 : 20,
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Row(
-                        children: [
-                          Container(
-                            width: 46,
-                            height: 46,
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(15),
-                              gradient: const LinearGradient(
-                                colors: [Color(0xFF35D6A0), Color(0xFF5575FF)],
-                                begin: Alignment.topLeft,
-                                end: Alignment.bottomRight,
-                              ),
-                            ),
-                            child: const Icon(Icons.shield_rounded,
-                                color: Colors.white, size: 28),
-                          ),
-                          const SizedBox(width: 12),
-                          const Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text('SMH VPN', style: TextStyle(
-                                  fontSize: 21, fontWeight: FontWeight.w800)),
-                                Text('اتصال ساده، بدون کانفیگ', style: TextStyle(
-                                  color: Color(0xFF9AA7C4), fontSize: 12)),
-                              ],
-                            ),
-                          ),
-                          IconButton(
-                            tooltip: 'تنظیمات منابع و افزودن کانفیگ',
-                            onPressed: _showSettings,
-                            icon: Icon(Icons.tune_rounded, color: accent, size: 25),
-                          ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 18, 24, 20),
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 46,
+                    height: 46,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(15),
+                      gradient: const LinearGradient(
+                        colors: [
+                          Color(0xFF35D6A0),
+                          Color(0xFF5575FF),
                         ],
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
                       ),
-                      SizedBox(height: compact ? 22 : 34),
-                      Semantics(
-                        button: true,
-                        label: _isConnected ? 'قطع اتصال' : 'اتصال',
-                        child: GestureDetector(
-                          onTap: _busy ? null : _toggle,
-                          child: AnimatedContainer(
-                            duration: const Duration(milliseconds: 220),
-                            width: buttonSize,
-                            height: buttonSize,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: accent.withValues(alpha: 0.06),
-                              border: Border.all(
-                                color: accent.withValues(alpha: 0.22), width: 1.5),
-                              boxShadow: [BoxShadow(
-                                color: accent.withValues(alpha: 0.12),
-                                blurRadius: 40, spreadRadius: 5)],
-                            ),
-                            child: Center(
-                              child: Container(
-                                width: innerButtonSize,
-                                height: innerButtonSize,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: const Color(0xFF17223A),
-                                  border: Border.all(
-                                    color: accent.withValues(alpha: 0.45), width: 2),
-                                ),
-                                child: _isConnecting
-                                    ? const Center(child: CircularProgressIndicator())
-                                    : Icon(
-                                        _isConnected ? Icons.lock_rounded : Icons.power_settings_new_rounded,
-                                        color: accent,
-                                        size: buttonSize * 0.33,
-                                      ),
-                              ),
-                            ),
-                          ),
+                    ),
+                    child: const Icon(
+                      Icons.shield_rounded,
+                      color: Colors.white,
+                      size: 28,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  const Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'SMH VPN',
+                        style: TextStyle(
+                          fontSize: 21,
+                          fontWeight: FontWeight.w800,
                         ),
                       ),
-                      SizedBox(height: compact ? 14 : 22),
                       Text(
-                        _isConnected ? 'متصل' : (_isConnecting ? 'در حال اتصال' : 'قطع'),
-                        style: TextStyle(fontSize: compact ? 24 : 27,
-                            fontWeight: FontWeight.w800, color: accent),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(_message, textAlign: TextAlign.center,
-                        style: const TextStyle(color: Color(0xFFB4BED4),
-                            height: 1.6, fontSize: 13)),
-                      SizedBox(height: compact ? 8 : 14),
-                      Wrap(
-                        alignment: WrapAlignment.center,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        spacing: 4,
-                        runSpacing: 0,
-                        children: [
-                          Text('سرورهای دریافت‌شده: $_serverCount',
-                            style: const TextStyle(color: Color(0xFF7F8DAA), fontSize: 12)),
-                          TextButton.icon(
-                            onPressed: _refreshingServers ? null : _showServerList,
-                            icon: _refreshingServers
-                                ? const SizedBox(width: 14, height: 14,
-                                    child: CircularProgressIndicator(strokeWidth: 2))
-                                : const Icon(Icons.list_alt_rounded, size: 17),
-                            label: const Text('نمایش سرورها'),
-                          ),
-                          IconButton(
-                            tooltip: 'دریافت مجدد',
-                            onPressed: _refreshingServers ? null : _refreshServers,
-                            icon: const Icon(Icons.refresh_rounded, size: 19),
-                          ),
-                        ],
-                      ),
-                      SizedBox(height: gap),
-                      Row(
-                        children: [
-                          Expanded(child: _TrafficCard(
-                            icon: Icons.download_rounded, label: 'دریافت', value: _download)),
-                          const SizedBox(width: 10),
-                          Expanded(child: _TrafficCard(
-                            icon: Icons.upload_rounded, label: 'ارسال', value: _upload)),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
-                      _TrafficTotalsCard(
-                        download: _formatBytes(_downloadTotal),
-                        upload: _formatBytes(_uploadTotal),
-                      ),
-                      const SizedBox(height: 14),
-                      const Text(
-                        'سرورهای عمومی متعلق به اشخاص ثالث هستند؛ پایداری، حریم خصوصی و رایگان‌بودن دائمی آن‌ها تضمین نمی‌شود.',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(color: Color(0xFF75819B), fontSize: 10, height: 1.6),
+                        'اتصال ساده، بدون کانفیگ',
+                        style: TextStyle(
+                          color: Color(0xFF9AA7C4),
+                          fontSize: 12,
+                        ),
                       ),
                     ],
                   ),
+                  const Spacer(),
+                  IconButton(
+                    tooltip: _refreshingServers
+                        ? 'در حال به‌روزرسانی سرورها'
+                        : 'به‌روزرسانی سرورها',
+                    onPressed: _refreshingServers
+                        ? null
+                        : () => _refreshServers(),
+                    icon: _refreshingServers
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(
+                            Icons.refresh_rounded,
+                            color: Color(0xFF35D6A0),
+                            size: 23,
+                          ),
+                  ),
+                  IconButton(
+                    tooltip: 'تنظیمات منابع و افزودن کانفیگ',
+                    onPressed: _showSettings,
+                    icon: Icon(
+                      Icons.tune_rounded,
+                      color: accent,
+                      size: 25,
+                    ),
+                  ),
+                ],
+              ),
+              const Spacer(),
+              Semantics(
+                button: true,
+                label: _isConnected ? 'قطع اتصال' : 'اتصال',
+                child: GestureDetector(
+                  onTap: _busy ? null : _toggle,
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 220),
+                    width: 230,
+                    height: 230,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: accent.withValues(alpha: 0.06),
+                      border: Border.all(
+                        color: accent.withValues(alpha: 0.22),
+                        width: 1.5,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: accent.withValues(alpha: 0.12),
+                          blurRadius: 55,
+                          spreadRadius: 8,
+                        ),
+                      ],
+                    ),
+                    child: Center(
+                      child: Container(
+                        width: 176,
+                        height: 176,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: const Color(0xFF17223A),
+                          border: Border.all(
+                            color: accent.withValues(alpha: 0.45),
+                            width: 2,
+                          ),
+                        ),
+                        child: _isConnecting
+                            ? const Center(
+                                child: CircularProgressIndicator(),
+                              )
+                            : Icon(
+                                _isConnected
+                                    ? Icons.lock_rounded
+                                    : Icons.power_settings_new_rounded,
+                                color: accent,
+                                size: 76,
+                              ),
+                      ),
+                    ),
+                  ),
                 ),
               ),
-            );
-          },
+              const SizedBox(height: 28),
+              Text(
+                _isConnected
+                    ? 'متصل'
+                    : (_isConnecting ? 'در حال اتصال' : 'قطع'),
+                style: TextStyle(
+                  fontSize: 27,
+                  fontWeight: FontWeight.w800,
+                  color: accent,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                _message,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: Color(0xFFB4BED4),
+                  height: 1.7,
+                  fontSize: 13,
+                ),
+              ),
+              const SizedBox(height: 18),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    'سرورهای دریافت‌شده: $_serverCount',
+                    style: const TextStyle(
+                      color: Color(0xFF7F8DAA),
+                      fontSize: 12,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  TextButton.icon(
+                    onPressed: _refreshingServers
+                        ? null
+                        : _showServerList,
+                    icon: _refreshingServers
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                            ),
+                          )
+                        : const Icon(
+                            Icons.list_alt_rounded,
+                            size: 17,
+                          ),
+                    label: const Text('نمایش سرورها'),
+                  ),
+                  IconButton(
+                    tooltip: 'دریافت مجدد',
+                    onPressed: _refreshingServers
+                        ? null
+                        : _refreshServers,
+                    icon: const Icon(
+                      Icons.refresh_rounded,
+                      size: 19,
+                    ),
+                  ),
+                ],
+              ),
+              const Spacer(),
+              Row(
+                children: [
+                  Expanded(
+                    child: _TrafficCard(
+                      icon: Icons.download_rounded,
+                      label: 'دریافت',
+                      value: _download,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: _TrafficCard(
+                      icon: Icons.upload_rounded,
+                      label: 'ارسال',
+                      value: _upload,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              _TrafficTotalsCard(
+                download: _formatBytes(_downloadTotal),
+                upload: _formatBytes(_uploadTotal),
+              ),
+              const SizedBox(height: 16),
+              const Text(
+                'سرورهای عمومی متعلق به اشخاص ثالث هستند؛ پایداری، حریم خصوصی و رایگان‌بودن دائمی آن‌ها تضمین نمی‌شود.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: Color(0xFF75819B),
+                  fontSize: 10,
+                  height: 1.6,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -1300,8 +1437,8 @@ class _TrafficCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       padding: const EdgeInsets.symmetric(
-        horizontal: 10,
-        vertical: 13,
+        horizontal: 14,
+        vertical: 15,
       ),
       decoration: BoxDecoration(
         color: const Color(0xFF141C30),
@@ -1330,16 +1467,11 @@ class _TrafficCard extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 4),
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    value,
-                    maxLines: 1,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w700,
-                      fontSize: 14,
-                    ),
+                Text(
+                  value,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 14,
                   ),
                 ),
               ],
@@ -1429,15 +1561,9 @@ class _TrafficTotalValue extends StatelessWidget {
           children: [
             Icon(icon, color: const Color(0xFF35D6A0), size: 17),
             const SizedBox(width: 6),
-            Flexible(
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  style: const TextStyle(color: Color(0xFF8F9BB4), fontSize: 11),
-                ),
-              ),
+            Text(
+              label,
+              style: const TextStyle(color: Color(0xFF8F9BB4), fontSize: 11),
             ),
           ],
         ),
