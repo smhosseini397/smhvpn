@@ -1,45 +1,13 @@
 # SMH VPN
 
-اپ اندرویدی اتصال با یک لمس، بدون واردکردن دستی کانفیگ. این برنامه فهرست لینک‌های عمومی منتشرشده در مخازن جامعه را دریافت می‌کند و آن‌ها را به موتور sing-box می‌دهد تا گروه انتخاب خودکار سرور (URL-test) ساخته شود.
+Android VPN client built with Flutter and sing-box.
 
-## امکانات
+## Advanced network settings
 
-- اتصال و قطع اتصال با یک دکمه
-- دریافت خودکار لینک‌های عمومی VLESS، VMess، Trojan، Shadowsocks، Hysteria، Hysteria2، TUIC، AnyTLS و WireGuard
-- انتخاب خودکار سرور با URL-test داخلی sing-box
-- تلاش مجدد محدود پس از قطع ناخواسته اتصال
-- نمایش وضعیت و سرعت لحظه‌ای دریافت/ارسال
-- اعلان دائمی اندروید هنگام فعال بودن VPN
-- بدون ثبت‌نام، خرید سرور یا ورود دستی کانفیگ
-- ساخت APKهای arm64، armeabi-v7a و x86_64 از GitHub Actions
+The Advanced Network Settings page adds configurable DNS-over-HTTPS providers (Cloudflare, Google, Quad9, or a custom HTTPS DoH endpoint), DNS address-family preference, IPv6 tunnel toggle, MTU selection, and basic reachability diagnostics for Instagram, Telegram, and WhatsApp domains.
 
-## ساخت APK
+Settings are saved with `shared_preferences` and applied to sing-box before the next connection. Existing server sources, subscription imports, server selection, sing-box tunnel, and traffic statistics remain in place.
 
-1. این پوشه را در یک مخزن GitHub با نام دلخواه بارگذاری کنید.
-2. به بخش **Actions** بروید.
-3. گردش‌کار **SMH VPN Android Build** را انتخاب کنید و **Run workflow** را بزنید.
-4. پس از پایان موفق، از بخش Artifacts فایل `SMH-VPN-Android-APKs` را دریافت کنید.
-5. برای گوشی‌های جدید معمولاً APK با پسوند `arm64-v8a` مناسب است.
+## Diagnostic limitations
 
-با هر push به شاخه `main` یا `master` نیز ساخت و تست خودکار اجرا می‌شود.
-
-## نکته‌های مهم درباره رایگان بودن
-
-خود برنامه و کد آن رایگان است و سرور اختصاصی پولی لازم ندارد. سرورها را اشخاص ثالث به‌صورت عمومی منتشر می‌کنند؛ ممکن است هر لحظه حذف، کند، شلوغ یا مسدود شوند. هیچ تضمینی برای کارکرد دائمی یا دسترسی از همه شبکه‌ها وجود ندارد. این برنامه سرویس VPN مستقل یا ظرفیت سرور اختصاصی ارائه نمی‌کند.
-
-سرورهای عمومی قابل اعتماد فرض نمی‌شوند. اپراتور سرور ممکن است فراداده اتصال را ببیند؛ از این سرورها برای بانکداری، ورودهای حساس یا اطلاعات محرمانه استفاده نکنید.
-
-## منابع عمومی پیش‌فرض
-
-- `mahdibland/V2RayAggregator`
-- `peasoft/NoMoreWalls`
-
-منابع داخل `lib/server_repository.dart` قابل تغییرند. در صورت تغییر ساختار مخازن، دریافت خودکار ممکن است نیازمند به‌روزرسانی باشد.
-
-## هسته و مجوز
-
-اتصال VPN با بسته Flutter `sing_box` و موتور sing-box/libbox انجام می‌شود. مجوز این وابستگی GPL-3.0-or-later است؛ هنگام انتشار نسخه تغییر‌یافته، متن مجوز و اعلان‌های شخص ثالث را حفظ کنید و سورس متناظر را نیز ارائه دهید.
-
-## محدودیت آزمون
-
-این محیط به Android SDK، Flutter SDK و دسترسی شبکه برای دریافت وابستگی‌های ساخت دسترسی نداشت؛ بنابراین APK در اینجا کامپایل یا روی گوشی واقعی آزمایش نشده است. گردش‌کار GitHub در اولین اجرا کامپایل، تحلیل ایستا و تست‌های واحد را انجام می‌دهد. اتصال واقعی به سرورهای عمومی نیز به وضعیت همان سرورها و شبکه اپراتور وابسته است.
+The diagnostics check public DNS/HTTPS reachability only. They do not prove that the Instagram, Telegram, or WhatsApp applications can fully connect, and they do not bypass IP-based blocking, deep packet inspection, or other network restrictions. DNS-over-TLS, automatic proxy discovery, and a serverless traffic tunnel are not implemented by these additions. Public proxies, if added in a future change, should not be treated as trusted for sensitive traffic.
