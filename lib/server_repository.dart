@@ -94,7 +94,6 @@ class ServerRepository {
 
     final sources = <String>[
       if (includeMahsa) ...mahsaFeeds,
-      if (includeIran) ...iranBundleFeeds,
       if (includeOther) ...otherFeeds,
     ];
     final responses = await Future.wait(sources.map(_fetchOne));
@@ -104,17 +103,47 @@ class ServerRepository {
       if (unique.length >= limit) break;
     }
 
+    // Keep the Iran bundle logically separate and use its mirror only when
+    // the primary URL fails or contains no usable links.
+    if (includeIran && unique.length < limit) {
+      final iranLinks = await fetchIranLinks(limit: limit - unique.length);
+      unique.addAll(iranLinks);
+    }
+
     return unique.take(limit).toList(growable: false);
   }
 
-  /// Fetches only the dedicated Morpheus Iran bundle, without mixing it
-  /// into Mahsa or the other public feeds.
-  Future<List<String>> fetchIranLinks({int limit = 3000}) => fetchLinks(
-        limit: limit,
-        includeMahsa: false,
-        includeOther: false,
-        includeIran: true,
-      );
+  /// Fetches only the dedicated Morpheus Iran bundle. The CDN URL is a
+  /// fallback, not a second feed: it is requested only if the raw URL fails
+  /// or yields no supported links. This prevents duplicate parallel imports.
+  Future<List<String>> fetchIranLinks({int limit = 120}) async {
+    if (limit <= 0) return <String>[];
+
+    for (final source in iranBundleFeeds) {
+      final body = await _fetchOne(source);
+      if (body == null || body.isEmpty) continue;
+
+      // Read the complete feed, de-duplicate it, then choose a spread-out
+      // sample. Taking only the first N lines can over-represent one section
+      // of a large subscription file.
+      final unique = <String>{};
+      _addDecoded(unique, body, 1 << 30);
+      if (unique.isNotEmpty) {
+        final allLinks = unique.toList(growable: false);
+        if (allLinks.length <= limit) return allLinks;
+        if (limit == 1) return <String>[allLinks[allLinks.length ~/ 2]];
+
+        final sampled = <String>[];
+        final usedIndexes = <int>{};
+        for (var i = 0; i < limit; i++) {
+          final index = (i * (allLinks.length - 1) / (limit - 1)).round();
+          if (usedIndexes.add(index)) sampled.add(allLinks[index]);
+        }
+        return sampled;
+      }
+    }
+    return <String>[];
+  }
 
   void _addDecoded(Set<String> unique, String body, int limit) {
     final decoded = decodeFeed(body);
