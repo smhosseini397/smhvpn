@@ -117,10 +117,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Completer<void>? _pingCompleter;
   int _pingRunId = 0;
 
-  // Probe a representative sample instead of launching thousands of proxy
-  // tests at once. All imported nodes remain visible; only tested successes
-  // can be selected automatically.
-  static const int _maxPingProbeCount = 120;
+  // Connection speed is more important than exhaustively testing the feed.
+  // Probe the source's leading candidates in small batches; move to the next
+  // batch only when every candidate in the current batch fails.
+  static const int _maxPingProbeCount = 60;
+  static const int _pingBatchSize = 12;
+  List<SingBoxServerConfig> _pingProbeServers = <SingBoxServerConfig>[];
+  int _pingProbeOffset = 0;
+  bool _pingBatchFinishing = false;
 
   DateTime? _connectedAt;
 
@@ -633,7 +637,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final publicServers = _serverConfigs
           .where((server) => !oldIranIds.contains(server.id.toString()))
           .toList(growable: false);
-      final combined = <SingBoxServerConfig>[...publicServers, ...imported];
+      // Put the dedicated Iran bundle first so its source-ranked leading
+      // candidates are the first ones tested for a fast automatic connection.
+      final combined = <SingBoxServerConfig>[...imported, ...publicServers];
       setState(() {
         _iranServerConfigs = imported;
         _serverConfigs = combined;
@@ -708,7 +714,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
 
     if (!mounted) return;
-    final combined = <SingBoxServerConfig>[...publicImported, ...iranImported];
+    // Iran feed is ordered by the source; keep its leading candidates first.
+    // Other feeds remain separate and are retained after the Iran entries.
+    final combined = <SingBoxServerConfig>[...iranImported, ...publicImported];
     setState(() {
       _iranServerConfigs = iranImported;
       _serverConfigs = combined;
@@ -724,21 +732,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   List<SingBoxServerConfig> _selectPingSample(
     List<SingBoxServerConfig> servers,
   ) {
-    if (servers.length <= _maxPingProbeCount) {
-      return List<SingBoxServerConfig>.from(servers);
-    }
-
-    // Evenly sample the full source list so the first 120 entries do not get
-    // an unfair advantage simply because they appear first in the feed.
-    final sample = <SingBoxServerConfig>[];
-    final usedIndexes = <int>{};
-    for (var i = 0; i < _maxPingProbeCount; i++) {
-      final index = (i * (servers.length - 1) /
-              (_maxPingProbeCount - 1))
-          .round();
-      if (usedIndexes.add(index)) sample.add(servers[index]);
-    }
-    return sample;
+    // Keep the source order. The first entries are the source's preferred
+    // candidates; evenly sampling the whole feed was mixing in stale nodes.
+    return servers.take(_maxPingProbeCount).toList(growable: false);
   }
 
   void _startPingTests(List<SingBoxServerConfig> servers) {
@@ -754,39 +750,63 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
 
     final runId = ++_pingRunId;
-    final completer = Completer<void>();
-    _pingCompleter = completer;
+    _pingCompleter = Completer<void>();
     _pingResults.value = <String, String>{};
+    _pingProbeServers = _selectPingSample(servers);
+    _pingProbeOffset = 0;
+    _pingBatchFinishing = false;
 
-    final probeServers = _selectPingSample(servers);
-    if (mounted) {
-      setState(() {
-        _pinging = probeServers.isNotEmpty;
-        if (probeServers.isNotEmpty) {
-          _message = 'در حال آزمایش ${probeServers.length} سرور از '
-              '${servers.length} سرور (نمونه‌گیری از کل فهرست)…';
-        }
-      });
+    if (_pingProbeServers.isEmpty) {
+      _pingCompleter!.complete();
+      if (mounted) setState(() => _pinging = false);
+      return;
     }
 
-    if (probeServers.isEmpty) {
-      completer.complete();
+    if (mounted) {
+      setState(() {
+        _pinging = true;
+        _message = 'در حال آزمایش اولین گروه از ${_pingProbeServers.length} گزینه اول فهرست…';
+      });
+    }
+    _startNextPingBatch(runId);
+  }
+
+  void _startNextPingBatch(int runId) {
+    if (!mounted || runId != _pingRunId) return;
+
+    if (_pingProbeOffset >= _pingProbeServers.length) {
+      _completePingRun();
       return;
+    }
+
+    final end = (_pingProbeOffset + _pingBatchSize < _pingProbeServers.length)
+        ? _pingProbeOffset + _pingBatchSize
+        : _pingProbeServers.length;
+    final batch = _pingProbeServers.sublist(_pingProbeOffset, end);
+    final batchNumber = (_pingProbeOffset ~/ _pingBatchSize) + 1;
+    _pingProbeOffset = end;
+    _pingBatchFinishing = false;
+
+    if (mounted) {
+      setState(() {
+        _pinging = true;
+        _message = 'آزمایش گروه $batchNumber؛ ${batch.length} گزینه اول فهرست…';
+      });
     }
 
     try {
       _pingSubscription = _vpn
           .pingServers(
-            probeServers,
+            batch,
             method: SingBoxPingMethod.proxyHead,
-            concurrency: 24,
-            timeout: const Duration(seconds: 4),
+            concurrency: _pingBatchSize,
+            timeout: const Duration(seconds: 5),
           )
           .listen(
         (result) {
           if (!mounted || runId != _pingRunId) return;
           SingBoxServerConfig? server;
-          for (final candidate in probeServers) {
+          for (final candidate in batch) {
             if (candidate.id.toString() == result.serverId.toString()) {
               server = candidate;
               break;
@@ -798,7 +818,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           } else {
             _setPingResult(
               server,
-              'ناموفق: ${result.errorMessage ?? 'عبور ترافیک آزمایش نشد'}',
+              'ناموفق: ${result.errorMessage ?? 'پاسخی دریافت نشد'}',
             );
           }
         },
@@ -819,13 +839,30 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _finishPingRun(int runId) async {
-    if (!mounted || runId != _pingRunId) return;
+    if (!mounted || runId != _pingRunId || _pingBatchFinishing) return;
+    _pingBatchFinishing = true;
+
+    final hasSuccessfulCandidate = _pingResults.value.values.any(
+      (value) => RegExp(r'^Proxy \d+ ms$').hasMatch(value),
+    );
+
+    // Stop as soon as one batch contains a working candidate. Only fall
+    // through to the next ordered batch when the whole current batch failed.
+    if (!hasSuccessfulCandidate &&
+        _pingProbeOffset < _pingProbeServers.length) {
+      _startNextPingBatch(runId);
+      return;
+    }
+
+    _completePingRun();
+  }
+
+  void _completePingRun() {
+    if (!mounted) return;
     if (!(_pingCompleter?.isCompleted ?? true)) {
       _pingCompleter!.complete();
     }
-    setState(() {
-      _pinging = false;
-    });
+    setState(() => _pinging = false);
   }
 
 
