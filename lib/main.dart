@@ -90,6 +90,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   List<SingBoxServerConfig> _serverConfigs =
       <SingBoxServerConfig>[];
+  List<SingBoxServerConfig> _iranServerConfigs =
+      <SingBoxServerConfig>[];
 
   final ValueNotifier<Map<String, String>> _pingResults =
       ValueNotifier<Map<String, String>>(<String, String>{});
@@ -109,6 +111,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   bool _includeMahsa = true;
   bool _includeOtherFree = true;
+  bool _includeIranBundle = true;
   List<String> _customInputs = <String>[];
   late Future<void> _settingsReady;
   Completer<void>? _pingCompleter;
@@ -216,6 +219,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     setState(() {
       _includeMahsa = prefs.getBool('includeMahsa') ?? true;
       _includeOtherFree = prefs.getBool('includeOtherFree') ?? true;
+      _includeIranBundle = prefs.getBool('includeIranBundle') ?? true;
       _customInputs = prefs.getStringList('customVpnInputs') ?? <String>[];
     });
   }
@@ -224,6 +228,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool('includeMahsa', _includeMahsa);
     await prefs.setBool('includeOtherFree', _includeOtherFree);
+    await prefs.setBool('includeIranBundle', _includeIranBundle);
     await prefs.setStringList('customVpnInputs', _customInputs);
   }
 
@@ -233,6 +238,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
     var includeMahsa = _includeMahsa;
     var includeOther = _includeOtherFree;
+    var includeIran = _includeIranBundle;
     final inputs = List<String>.from(_customInputs);
     final controller = TextEditingController();
 
@@ -255,6 +261,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     subtitle: const Text('MahsaFreeConfig؛ شامل MCI و MTN'),
                     value: includeMahsa,
                     onChanged: (value) => setDialogState(() => includeMahsa = value),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('سرورهای ایران (Morpheus)'),
+                    subtitle: const Text('منبع مستقل؛ جدا از مهسا و سایر منابع'),
+                    value: includeIran,
+                    onChanged: (value) => setDialogState(() => includeIran = value),
                   ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
@@ -320,6 +333,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                   setState(() {
                                     _includeMahsa = includeMahsa;
                                     _includeOtherFree = includeOther;
+                                    _includeIranBundle = includeIran;
                                     _customInputs = List<String>.from(inputs);
                                   });
                                   await _savePreferences();
@@ -358,6 +372,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 setState(() {
                   _includeMahsa = includeMahsa;
                   _includeOtherFree = includeOther;
+                  _includeIranBundle = includeIran;
                   _customInputs = List<String>.from(inputs);
                   _manualServerSelection = false;
                   _selectedServerId = null;
@@ -567,52 +582,139 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return '$hour:$minute';
   }
 
+  Future<void> _refreshIranBundle() async {
+    if (_refreshingServers || _busy) return;
+    if (_status == SingBoxConnectionStatus.connected) {
+      if (mounted) {
+        setState(() {
+          _message = 'برای به‌روزرسانی سرورهای ایران، ابتدا اتصال را قطع کنید.';
+        });
+      }
+      return;
+    }
+    if (!_includeIranBundle) {
+      if (mounted) {
+        setState(() => _message = 'منبع سرورهای ایران در تنظیمات غیرفعال است.');
+      }
+      return;
+    }
+
+    await _settingsReady;
+    if (!mounted) return;
+    setState(() {
+      _refreshingServers = true;
+      _message = 'در حال به‌روزرسانی مستقل سرورهای ایران (Morpheus)…';
+    });
+
+    try {
+      final links = await _servers.fetchIranLinks(limit: 3000);
+      if (!mounted) return;
+      if (links.isEmpty) {
+        setState(() {
+          _message = 'منبع ایران فعلاً پاسخ نداد؛ ${_iranServerConfigs.length} سرور قبلی حفظ شدند.';
+        });
+        return;
+      }
+
+      await _vpn.clearServerConfigs(subscriptionId: 'smh-iran');
+      final imported = (await _vpn.importServerConfigs(
+        links.join('\n'),
+        subscriptionId: 'smh-iran',
+      )).cast<SingBoxServerConfig>();
+      if (!mounted) return;
+
+      final oldIranIds = _iranServerConfigs
+          .map((server) => server.id.toString())
+          .toSet();
+      final publicServers = _serverConfigs
+          .where((server) => !oldIranIds.contains(server.id.toString()))
+          .toList(growable: false);
+      final combined = <SingBoxServerConfig>[...publicServers, ...imported];
+      setState(() {
+        _iranServerConfigs = imported;
+        _serverConfigs = combined;
+        _serverCount = combined.length;
+        _lastSuccessfulServerRefresh = DateTime.now();
+        _message = 'سرورهای ایران به‌روزرسانی شدند: ${imported.length} کانفیگ قابل‌خواندن.';
+      });
+      if (combined.isNotEmpty) _startPingTests(combined);
+    } catch (error) {
+      if (mounted) setState(() => _message = _friendlyError(error.toString()));
+    } finally {
+      if (mounted) setState(() => _refreshingServers = false);
+    }
+  }
+
   Future<void> _loadServerList() async {
-    final links = await _servers.fetchLinks(
+    final publicLinks = await _servers.fetchLinks(
       limit: 160,
       includeMahsa: _includeMahsa,
       includeOther: _includeOtherFree,
+      includeIran: false,
       customInputs: _customInputs,
     );
+    final iranLinks = _includeIranBundle
+        ? await _servers.fetchIranLinks(limit: 3000)
+        : <String>[];
 
     if (!mounted) return;
 
-    if (links.isEmpty) {
-      // A temporary feed/network failure must not erase the last usable list.
+    if (publicLinks.isEmpty && iranLinks.isEmpty) {
       setState(() {
         _message = _serverConfigs.isNotEmpty
             ? 'به‌روزرسانی ناموفق بود؛ ${_serverConfigs.length} سرور قبلی حفظ شدند.'
-            : 'از هیچ‌کدام از منابع عمومی پاسخ قابل استفاده دریافت نشد. احتمالاً دسترسی شبکه به مخازن یا آینه‌ها مسدود است.';
+            : 'از منابع فعال پاسخ قابل استفاده دریافت نشد. دسترسی شبکه یا منابع را بررسی کنید.';
       });
       return;
     }
 
+    var publicImported = <SingBoxServerConfig>[];
+    var iranImported = List<SingBoxServerConfig>.from(_iranServerConfigs);
+    final hasPublicSources = _includeMahsa || _includeOtherFree || _customInputs.isNotEmpty;
+
     if (_status != SingBoxConnectionStatus.connected) {
-      await _vpn.clearServerConfigs(
-        subscriptionId: 'smh-public',
-      );
+      // A failed enabled feed must not erase its previously imported nodes.
+      if (publicLinks.isNotEmpty || !hasPublicSources) {
+        await _vpn.clearServerConfigs(subscriptionId: 'smh-public');
+      }
+      if (!_includeIranBundle || iranLinks.isNotEmpty) {
+        await _vpn.clearServerConfigs(subscriptionId: 'smh-iran');
+        if (!_includeIranBundle) iranImported = <SingBoxServerConfig>[];
+      }
     }
 
-    final List<SingBoxServerConfig> imported =
-        (await _vpn.importServerConfigs(
-      links.join('\n'),
-      subscriptionId: 'smh-public',
-    )).cast<SingBoxServerConfig>();
+    if (publicLinks.isNotEmpty) {
+      publicImported = (await _vpn.importServerConfigs(
+        publicLinks.join('\n'),
+        subscriptionId: 'smh-public',
+      )).cast<SingBoxServerConfig>();
+    } else if (hasPublicSources) {
+      // Preserve the last public list if its feeds are temporarily unavailable.
+      publicImported = _serverConfigs
+          .where((server) => !_iranServerConfigs.any(
+                (iran) => iran.id.toString() == server.id.toString(),
+              ))
+          .toList(growable: false);
+    }
+    if (iranLinks.isNotEmpty) {
+      iranImported = (await _vpn.importServerConfigs(
+        iranLinks.join('\n'),
+        subscriptionId: 'smh-iran',
+      )).cast<SingBoxServerConfig>();
+    }
 
     if (!mounted) return;
-
+    final combined = <SingBoxServerConfig>[...publicImported, ...iranImported];
     setState(() {
-      _serverConfigs = imported;
-      _serverCount = imported.length;
-
-      _message = imported.isEmpty
-          ? '${links.length} لینک دریافت شد، اما موتور sing-box هیچ‌کدام را نپذیرفت.'
-          : '${imported.length} سرور قابل‌خواندن دریافت شد؛ در حال سنجش تأخیر…';
+      _iranServerConfigs = iranImported;
+      _serverConfigs = combined;
+      _serverCount = combined.length;
+      _message = combined.isEmpty
+          ? 'لینک دریافت شد، اما موتور sing-box هیچ‌کدام را نپذیرفت.'
+          : '${combined.length} سرور دریافت شد؛ ایران: ${iranImported.length}، سایر منابع: ${publicImported.length}؛ در حال سنجش تأخیر…';
     });
 
-    if (imported.isNotEmpty) {
-      _startPingTests(imported);
-    }
+    if (combined.isNotEmpty) _startPingTests(combined);
   }
 
   void _startPingTests(List<SingBoxServerConfig> servers) {
@@ -738,14 +840,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> _showServerList() async {
-    if (_serverConfigs.isEmpty) {
+  Future<void> _showServerList({bool iranOnly = false}) async {
+    var visibleServers = iranOnly ? _iranServerConfigs : _serverConfigs;
+    if (visibleServers.isEmpty) {
       await _refreshServers();
 
       if (!mounted) return;
     }
 
-    if (_serverConfigs.isEmpty) {
+    visibleServers = iranOnly ? _iranServerConfigs : _serverConfigs;
+    if (visibleServers.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(_message)),
       );
@@ -776,7 +880,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     children: [
                       Expanded(
                         child: Text(
-                          'سرورها (${_serverConfigs.length})',
+                          iranOnly
+                              ? 'سرورهای ایران (Morpheus) (${visibleServers.length})'
+                              : 'همه سرورها (${visibleServers.length})',
                           style: const TextStyle(
                             fontSize: 17,
                             fontWeight: FontWeight.bold,
@@ -788,10 +894,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         onPressed: () async {
                           Navigator.of(sheetContext).pop();
 
-                          await _refreshServers();
+                          if (iranOnly) {
+                            await _refreshIranBundle();
+                          } else {
+                            await _refreshServers();
+                          }
 
                           if (mounted) {
-                            _showServerList();
+                            _showServerList(iranOnly: iranOnly);
                           }
                         },
                         icon: const Icon(Icons.refresh),
@@ -802,11 +912,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 const Divider(height: 1),
                 Expanded(
                   child: ListView.separated(
-                    itemCount: _serverConfigs.length,
+                    itemCount: visibleServers.length,
                     separatorBuilder: (_, __) =>
                         const Divider(height: 1, indent: 58),
                     itemBuilder: (context, index) {
-                      final server = _serverConfigs[index];
+                      final server = visibleServers[index];
 
                       final serverId = server.id.toString();
 
@@ -1345,8 +1455,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 ),
               ),
               const SizedBox(height: 18),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
+              Wrap(
+                alignment: WrapAlignment.center,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 6,
+                runSpacing: 0,
                 children: [
                   Text(
                     'سرورهای دریافت‌شده: $_serverCount',
@@ -1373,6 +1486,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             size: 17,
                           ),
                     label: const Text('نمایش سرورها'),
+                  ),
+                  TextButton.icon(
+                    onPressed: _refreshingServers
+                        ? null
+                        : () => _showServerList(iranOnly: true),
+                    icon: const Icon(Icons.flag_outlined, size: 17),
+                    label: Text('ایران (${_iranServerConfigs.length})'),
                   ),
                   IconButton(
                     tooltip: 'دریافت مجدد',
