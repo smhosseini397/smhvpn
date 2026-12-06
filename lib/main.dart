@@ -92,6 +92,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       <SingBoxServerConfig>[];
   List<SingBoxServerConfig> _iranServerConfigs =
       <SingBoxServerConfig>[];
+  List<SingBoxServerConfig> _customServerConfigs =
+      <SingBoxServerConfig>[];
 
   final ValueNotifier<Map<String, String>> _pingResults =
       ValueNotifier<Map<String, String>>(<String, String>{});
@@ -112,15 +114,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _includeMahsa = true;
   bool _includeOtherFree = true;
   bool _includeIranBundle = true;
+  bool _includeCustomInputs = true;
   List<String> _customInputs = <String>[];
   late Future<void> _settingsReady;
   Completer<void>? _pingCompleter;
   int _pingRunId = 0;
 
-  // Connection speed is more important than exhaustively testing the feed.
-  // Probe the source's leading candidates in small batches; move to the next
-  // batch only when every candidate in the current batch fails.
-  static const int _maxPingProbeCount = 60;
+  // Test at most the first 100 source-ordered candidates in small batches.
+  // All batches are completed so successful nodes from the full sample can
+  // be compared and sorted by latency.
+  static const int _maxPingProbeCount = 100;
   static const int _pingBatchSize = 12;
   List<SingBoxServerConfig> _pingProbeServers = <SingBoxServerConfig>[];
   int _pingProbeOffset = 0;
@@ -228,6 +231,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _includeMahsa = prefs.getBool('includeMahsa') ?? true;
       _includeOtherFree = prefs.getBool('includeOtherFree') ?? true;
       _includeIranBundle = prefs.getBool('includeIranBundle') ?? true;
+      _includeCustomInputs = prefs.getBool('includeCustomInputs') ?? true;
       _customInputs = prefs.getStringList('customVpnInputs') ?? <String>[];
     });
   }
@@ -237,6 +241,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     await prefs.setBool('includeMahsa', _includeMahsa);
     await prefs.setBool('includeOtherFree', _includeOtherFree);
     await prefs.setBool('includeIranBundle', _includeIranBundle);
+    await prefs.setBool('includeCustomInputs', _includeCustomInputs);
     await prefs.setStringList('customVpnInputs', _customInputs);
   }
 
@@ -247,6 +252,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     var includeMahsa = _includeMahsa;
     var includeOther = _includeOtherFree;
     var includeIran = _includeIranBundle;
+    var includeCustom = _includeCustomInputs;
     final inputs = List<String>.from(_customInputs);
     final controller = TextEditingController();
 
@@ -276,6 +282,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     subtitle: const Text('منبع مستقل؛ جدا از مهسا و سایر منابع'),
                     value: includeIran,
                     onChanged: (value) => setDialogState(() => includeIran = value),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('کانفیگ‌های دستی'),
+                    subtitle: const Text('فعال یا غیرفعال‌کردن لینک‌ها و ساب‌هایی که خودتان وارد کرده‌اید'),
+                    value: includeCustom,
+                    onChanged: (value) => setDialogState(() => includeCustom = value),
                   ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
@@ -342,6 +355,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                     _includeMahsa = includeMahsa;
                                     _includeOtherFree = includeOther;
                                     _includeIranBundle = includeIran;
+                                    _includeCustomInputs = includeCustom;
                                     _customInputs = List<String>.from(inputs);
                                   });
                                   await _savePreferences();
@@ -381,6 +395,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   _includeMahsa = includeMahsa;
                   _includeOtherFree = includeOther;
                   _includeIranBundle = includeIran;
+                  _includeCustomInputs = includeCustom;
                   _customInputs = List<String>.from(inputs);
                   _manualServerSelection = false;
                   _selectedServerId = null;
@@ -656,20 +671,33 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _loadServerList() async {
+    // Keep manually entered links in their own sing-box subscription so the
+    // dedicated switch can enable/disable them without affecting public feeds.
     final publicLinks = await _servers.fetchLinks(
       limit: 160,
       includeMahsa: _includeMahsa,
       includeOther: _includeOtherFree,
       includeIran: false,
-      customInputs: _customInputs,
     );
+    final customLinks = _includeCustomInputs && _customInputs.isNotEmpty
+        ? await _servers.fetchLinks(
+            limit: 160,
+            includeMahsa: false,
+            includeOther: false,
+            customInputs: _customInputs,
+          )
+        : <String>[];
     final iranLinks = _includeIranBundle
         ? await _servers.fetchIranLinks(limit: 120)
         : <String>[];
 
     if (!mounted) return;
 
-    if (publicLinks.isEmpty && iranLinks.isEmpty) {
+    final hasPublicSources = _includeMahsa || _includeOtherFree;
+    final hasCustomSources = _includeCustomInputs && _customInputs.isNotEmpty;
+
+    if (publicLinks.isEmpty && customLinks.isEmpty && iranLinks.isEmpty &&
+        hasPublicSources && _includeIranBundle) {
       setState(() {
         _message = _serverConfigs.isNotEmpty
             ? 'به‌روزرسانی ناموفق بود؛ ${_serverConfigs.length} سرور قبلی حفظ شدند.'
@@ -678,14 +706,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return;
     }
 
-    var publicImported = <SingBoxServerConfig>[];
+    var publicImported = List<SingBoxServerConfig>.from(
+      _serverConfigs.where((server) =>
+          !_iranServerConfigs.any((iran) => iran.id.toString() == server.id.toString()) &&
+          !_customServerConfigs.any((custom) => custom.id.toString() == server.id.toString())),
+    );
+    var customImported = List<SingBoxServerConfig>.from(_customServerConfigs);
     var iranImported = List<SingBoxServerConfig>.from(_iranServerConfigs);
-    final hasPublicSources = _includeMahsa || _includeOtherFree || _customInputs.isNotEmpty;
 
     if (_status != SingBoxConnectionStatus.connected) {
-      // A failed enabled feed must not erase its previously imported nodes.
       if (publicLinks.isNotEmpty || !hasPublicSources) {
         await _vpn.clearServerConfigs(subscriptionId: 'smh-public');
+      }
+      if (customLinks.isNotEmpty || !hasCustomSources) {
+        await _vpn.clearServerConfigs(subscriptionId: 'smh-custom');
+        if (!hasCustomSources) customImported = <SingBoxServerConfig>[];
       }
       if (!_includeIranBundle || iranLinks.isNotEmpty) {
         await _vpn.clearServerConfigs(subscriptionId: 'smh-iran');
@@ -698,13 +733,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         publicLinks.join('\n'),
         subscriptionId: 'smh-public',
       )).cast<SingBoxServerConfig>();
-    } else if (hasPublicSources) {
-      // Preserve the last public list if its feeds are temporarily unavailable.
-      publicImported = _serverConfigs
-          .where((server) => !_iranServerConfigs.any(
-                (iran) => iran.id.toString() == server.id.toString(),
-              ))
-          .toList(growable: false);
+    }
+    if (customLinks.isNotEmpty) {
+      customImported = (await _vpn.importServerConfigs(
+        customLinks.join('\n'),
+        subscriptionId: 'smh-custom',
+      )).cast<SingBoxServerConfig>();
     }
     if (iranLinks.isNotEmpty) {
       iranImported = (await _vpn.importServerConfigs(
@@ -714,16 +748,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
 
     if (!mounted) return;
-    // Iran feed is ordered by the source; keep its leading candidates first.
-    // Other feeds remain separate and are retained after the Iran entries.
-    final combined = <SingBoxServerConfig>[...iranImported, ...publicImported];
+    final combined = <SingBoxServerConfig>[
+      ...iranImported,
+      ...publicImported,
+      ...customImported,
+    ];
     setState(() {
       _iranServerConfigs = iranImported;
+      _customServerConfigs = customImported;
       _serverConfigs = combined;
       _serverCount = combined.length;
       _message = combined.isEmpty
-          ? 'لینک دریافت شد، اما موتور sing-box هیچ‌کدام را نپذیرفت.'
-          : '${combined.length} سرور دریافت شد؛ ایران: ${iranImported.length}، سایر منابع: ${publicImported.length}؛ در حال سنجش تأخیر…';
+          ? 'از منابع فعال هیچ کانفیگ قابل استفاده‌ای دریافت نشد.'
+          : '${combined.length} سرور دریافت شد؛ ایران: ${iranImported.length}، منابع عمومی: ${publicImported.length}، دستی: ${customImported.length}؛ در حال سنجش تأخیر…';
     });
 
     if (combined.isNotEmpty) _startPingTests(combined);
@@ -842,14 +879,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (!mounted || runId != _pingRunId || _pingBatchFinishing) return;
     _pingBatchFinishing = true;
 
-    final hasSuccessfulCandidate = _pingResults.value.values.any(
-      (value) => RegExp(r'^Proxy \d+ ms$').hasMatch(value),
-    );
-
-    // Stop as soon as one batch contains a working candidate. Only fall
-    // through to the next ordered batch when the whole current batch failed.
-    if (!hasSuccessfulCandidate &&
-        _pingProbeOffset < _pingProbeServers.length) {
+    // Check the full selected sample (up to 100 servers), not just the first
+    // batch that happens to contain a working node. This lets the UI compare
+    // successful results across the active source and sort them by latency.
+    if (_pingProbeOffset < _pingProbeServers.length) {
       _startNextPingBatch(runId);
       return;
     }
@@ -988,12 +1021,40 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 ),
                 const Divider(height: 1),
                 Expanded(
-                  child: ListView.separated(
-                    itemCount: visibleServers.length,
+                  child: ValueListenableBuilder<Map<String, String>>(
+                    valueListenable: _pingResults,
+                    builder: (context, pings, _) {
+                      // Keep every server visible, but move successful ping
+                      // results to the top and sort them from lowest to highest.
+                      // Servers without a successful ping retain source order.
+                      int? pingMs(SingBoxServerConfig server) {
+                        final id = server.id.toString();
+                        final name = server.name.toString();
+                        final value = pings[id] ?? pings[name];
+                        final match = value == null
+                            ? null
+                            : RegExp(r'^Proxy (\d+) ms$').firstMatch(value);
+                        return match == null ? null : int.tryParse(match.group(1)!);
+                      }
+
+                      final sortedServers = List<SingBoxServerConfig>.from(visibleServers);
+                      sortedServers.sort((a, b) {
+                        final aPing = pingMs(a);
+                        final bPing = pingMs(b);
+                        if (aPing != null && bPing != null) {
+                          return aPing.compareTo(bPing);
+                        }
+                        if (aPing != null) return -1;
+                        if (bPing != null) return 1;
+                        return visibleServers.indexOf(a).compareTo(visibleServers.indexOf(b));
+                      });
+
+                      return ListView.separated(
+                    itemCount: sortedServers.length,
                     separatorBuilder: (_, __) =>
                         const Divider(height: 1, indent: 58),
                     itemBuilder: (context, index) {
-                      final server = visibleServers[index];
+                      final server = sortedServers[index];
 
                       final serverId = server.id.toString();
 
@@ -1002,12 +1063,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                               ? server.name.toString()
                               : 'سرور عمومی ${index + 1}';
 
-                      return ValueListenableBuilder<
-                          Map<String, String>>(
-                        valueListenable: _pingResults,
-                        builder: (context, pings, _) {
-                          final ping =
-                              pings[serverId] ?? pings[serverName];
+                      final ping = pings[serverId] ?? pings[serverName];
 
                           final isConnectedServer =
                               _status == SingBoxConnectionStatus.connected &&
@@ -1154,8 +1210,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                               ),
                             ),
                           );
-                        },
-                      );
+                    },
+                  );
                     },
                   ),
                 ),
