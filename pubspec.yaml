@@ -1,0 +1,23 @@
+name: smh_vpn
+description: One-touch Android VPN client using public community nodes and sing-box.
+publish_to: 'none'
+
+# Build the extended sing-box-lx core. This keeps the existing Flutter API
+# while enabling Xray-compatible XHTTP and other lx-only transports.
+sing_box:
+  core: lx
+version: 1.0.0+1
+environment:
+  sdk: '>=3.9.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  sing_box: ^1.1.1
+  http: ^1.2.2
+  shared_preferences: ^2.3.2
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+flutter:
+  uses-material-design: true
