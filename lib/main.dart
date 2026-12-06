@@ -7,8 +7,6 @@ import 'package:sing_box/sing_box.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'server_repository.dart';
-import 'advanced_settings.dart';
-import 'advanced_settings_page.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -27,10 +25,6 @@ Future<void> main() async {
   SingBox.instance.configOptions = const SingBoxConfigOptions(
     urlTestUrl: 'https://cp.cloudflare.com/generate_204',
     urlTestInterval: Duration(minutes: 2),
-    dns: SingBoxDnsOptions(
-      remote: 'https://1.1.1.1/dns-query',
-      strategy: SingBoxDnsStrategy.preferIpv4,
-    ),
     tun: SingBoxTunOptions(
       mtu: 1400,
       stack: SingBoxTunStack.mixed,
@@ -109,8 +103,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   String? _selectedServerName;
 
   bool _manualServerSelection = false;
-
-  AdvancedSettings _advancedSettings = const AdvancedSettings();
 
   bool _includeMahsa = true;
   bool _includeOtherFree = true;
@@ -217,13 +209,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _loadPreferences() async {
     final prefs = await SharedPreferences.getInstance();
-    final advanced = await AdvancedSettings.load();
     if (!mounted) return;
     setState(() {
       _includeMahsa = prefs.getBool('includeMahsa') ?? true;
       _includeOtherFree = prefs.getBool('includeOtherFree') ?? true;
       _customInputs = prefs.getStringList('customVpnInputs') ?? <String>[];
-      _advancedSettings = advanced;
     });
   }
 
@@ -232,42 +222,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     await prefs.setBool('includeMahsa', _includeMahsa);
     await prefs.setBool('includeOtherFree', _includeOtherFree);
     await prefs.setStringList('customVpnInputs', _customInputs);
-  }
-
-  Future<void> _showAdvancedSettings() async {
-    await _settingsReady;
-    if (!mounted) return;
-    final updated = await Navigator.of(context).push<AdvancedSettings>(
-      MaterialPageRoute(
-        builder: (_) => AdvancedSettingsPage(initialSettings: _advancedSettings),
-      ),
-    );
-    if (updated == null || !mounted) return;
-    await updated.save();
-    setState(() => _advancedSettings = updated);
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('تنظیمات دقیق ذخیره شد؛ در اتصال بعدی اعمال می‌شود.')),
-    );
-  }
-
-  void _applyAdvancedNetworkSettings() {
-    final settings = _advancedSettings;
-    _vpn.configOptions = SingBoxConfigOptions(
-      urlTestUrl: 'https://cp.cloudflare.com/generate_204',
-      urlTestInterval: const Duration(minutes: 2),
-      dns: SingBoxDnsOptions(
-        remote: settings.dohUrl,
-        strategy: settings.preferIpv6
-            ? SingBoxDnsStrategy.preferIpv6
-            : SingBoxDnsStrategy.preferIpv4,
-      ),
-      tun: SingBoxTunOptions(
-        mtu: settings.mtu,
-        stack: SingBoxTunStack.mixed,
-        enableIpv6: settings.enableIpv6,
-      ),
-      enableClashModes: true,
-    );
   }
 
   Future<void> _showSettings() async {
@@ -719,25 +673,43 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// Unlike a proxy ping, this verifies that packets from the phone actually
   /// traverse the VPN interface and receive an HTTP response.
   Future<void> _verifyTunnelTraffic() async {
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 10)
-      ..idleTimeout = const Duration(seconds: 5);
-    try {
-      final request = await client
-          .getUrl(Uri.parse('https://cp.cloudflare.com/generate_204'))
-          .timeout(const Duration(seconds: 12));
-      request.followRedirects = false;
-      final response = await request.close().timeout(
-        const Duration(seconds: 12),
-      );
-      await response.drain<void>();
-      if (response.statusCode != HttpStatus.noContent &&
-          response.statusCode != HttpStatus.ok) {
-        throw HttpException('HTTP ${response.statusCode}');
+    // Do not make a single public endpoint the gate for VPN success. Some
+    // networks block one connectivity-check host while allowing others.
+    const testUrls = <String>[
+      'https://cp.cloudflare.com/generate_204',
+      'https://connectivitycheck.gstatic.com/generate_204',
+      'https://www.google.com/generate_204',
+    ];
+    Object? lastError;
+
+    for (final value in testUrls) {
+      final client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 8)
+        ..idleTimeout = const Duration(seconds: 4);
+      try {
+        final request = await client
+            .getUrl(Uri.parse(value))
+            .timeout(const Duration(seconds: 9));
+        request.followRedirects = false;
+        final response = await request.close().timeout(
+          const Duration(seconds: 9),
+        );
+        await response.drain<void>();
+        if (response.statusCode == HttpStatus.noContent ||
+            response.statusCode == HttpStatus.ok) {
+          return;
+        }
+        lastError = HttpException('${Uri.parse(value).host}: HTTP ${response.statusCode}');
+      } catch (error) {
+        lastError = error;
+      } finally {
+        client.close(force: true);
       }
-    } finally {
-      client.close(force: true);
     }
+
+    throw StateError(
+      'تونل شروع شد، اما هیچ‌یک از آزمون‌های HTTPS پاسخ نگرفتند. آخرین خطا: $lastError',
+    );
   }
 
   Future<void> _showServerList() async {
@@ -877,11 +849,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                   await _vpn.disconnect();
                                   await _vpn.setActiveServerConfig(serverId);
                                   await _vpn.connectToActiveServer();
-                                  await Future<void>.delayed(const Duration(seconds: 2));
-                                  await _verifyTunnelTraffic();
                                   try {
                                     await _vpn.setClashMode('Global');
                                   } catch (_) {}
+                                  await Future<void>.delayed(const Duration(seconds: 2));
+                                  await _verifyTunnelTraffic();
                                   if (!mounted) return;
                                   setState(() {
                                     _selectedServerId = serverId;
@@ -997,7 +969,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _connect({bool automatic = false}) async {
     if (_busy || !mounted) return;
     await _settingsReady;
-    _applyAdvancedNetworkSettings();
 
     setState(() {
       _busy = true;
@@ -1031,8 +1002,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             '${imported.length} سرور آماده شد؛ در حال اتصال و سنجش تأخیر واقعی…';
       });
 
-      // Always run a proxy-level GET test before choosing a node. Never fall
-      // back to TCP ping and never ask sing-box to pick an unverified node.
+      // Run proxy-level tests to rank nodes, but do not use one failed
+      // endpoint as a reason to discard a node before a real connection try.
       final pingCompleter = _pingCompleter;
       if (pingCompleter != null && !pingCompleter.isCompleted) {
         try {
@@ -1047,36 +1018,37 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         );
         if (selected.isNotEmpty) {
           final chosen = selected.first;
-          final check = await _vpn.ping(
-            chosen,
-            method: SingBoxPingMethod.proxyGet,
-            timeout: const Duration(seconds: 12),
-          );
-          if (check.success && check.ping > 0) {
-            _setPingResult(chosen, 'Proxy ${check.ping} ms');
-            candidates.add(chosen);
+          // A failed HTTP probe is not proof that the node cannot connect:
+          // the probe host itself may be blocked. Always try the user's node.
+          candidates.add(chosen);
+          try {
+            final check = await _vpn.ping(
+              chosen,
+              method: SingBoxPingMethod.proxyGet,
+              timeout: const Duration(seconds: 8),
+            );
+            if (check.success && check.ping > 0) {
+              _setPingResult(chosen, 'Proxy ${check.ping} ms');
+            }
+          } catch (_) {
+            // Continue with a real tunnel attempt.
           }
         }
       } else {
         final sorted = List<SingBoxServerConfig>.from(imported);
-        sorted.sort((a, b) {
-          int delay(SingBoxServerConfig s) {
-            final value = _pingResults.value[s.id.toString()] ?? '';
-            final match = RegExp(r'Proxy (\d+) ms').firstMatch(value);
-            return int.tryParse(match?.group(1) ?? '') ?? (1 << 30);
-          }
-          return delay(a).compareTo(delay(b));
-        });
-        candidates.addAll(sorted.where((s) {
-          final value = _pingResults.value[s.id.toString()] ?? '';
-          return value.startsWith('Proxy ');
-        }));
+        // Put successful proxy-GET probes first, but do not discard every
+        // other node: probe endpoints can be blocked independently.
+        int delay(SingBoxServerConfig server) {
+          final value = _pingResults.value[server.id.toString()] ?? '';
+          final match = RegExp(r'Proxy (\d+) ms').firstMatch(value);
+          return int.tryParse(match?.group(1) ?? '') ?? (1 << 30);
+        }
+        sorted.sort((a, b) => delay(a).compareTo(delay(b)));
+        candidates.addAll(sorted.take(20));
       }
 
       if (candidates.isEmpty) {
-        throw StateError(
-          'هیچ سروری آزمون عبور واقعی HTTP از داخل پروکسی را با موفقیت نگذرانده است. پینگ TCP برای انتخاب سرور کافی نیست.',
-        );
+        throw StateError('هیچ کانفیگ قابل انتخابی در فهرست وجود ندارد.');
       }
 
       Object? lastConnectError;
@@ -1086,10 +1058,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         try {
           if (mounted) {
             setState(() => _message =
-                'آزمون پروکسی موفق؛ در حال اتصال به ${candidate.name}…');
+                'در حال آزمایش اتصال واقعی به ${candidate.name}…');
           }
           await _vpn.setActiveServerConfig(candidate.id.toString());
           await _vpn.connectToActiveServer();
+          try {
+            await _vpn.setClashMode('Global');
+          } catch (_) {}
           await Future<void>.delayed(const Duration(seconds: 2));
           await _verifyTunnelTraffic();
           _selectedServerId = candidate.id.toString();
@@ -1105,7 +1080,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
       if (!connectedToCandidate) {
         throw StateError(
-          'اتصال به سرورهای دارای آزمون Proxy موفق نشد. آخرین خطا: $lastConnectError',
+          'اتصال واقعی به کانفیگ‌های بررسی‌شده برقرار نشد. آخرین خطا: $lastConnectError',
         );
       }
 
@@ -1309,11 +1284,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       color: accent,
                       size: 25,
                     ),
-                  ),
-                  IconButton(
-                    tooltip: 'تنظیمات دقیق شبکه',
-                    onPressed: _showAdvancedSettings,
-                    icon: const Icon(Icons.settings_ethernet_rounded, color: Color(0xFF35D6A0), size: 23),
                   ),
                 ],
               ),
