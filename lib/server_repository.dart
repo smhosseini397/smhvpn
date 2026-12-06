@@ -61,16 +61,14 @@ class ServerRepository {
     'https://raw.githubusercontent.com/peasoft/NoMoreWalls/master/list.txt',
   ];
 
-  /// Backward-compatible combined feed list used by existing callers/tests.
-  static const feeds = <String>[
-    ...iranBundleFeeds,
-    ...otherFeeds,
-  ];
+  /// Backward-compatible aggregate list used by repository tests/tools.
+  static const feeds = <String>[...iranBundleFeeds, ...otherFeeds];
 
   Future<List<String>> fetchLinks({
     int limit = 200,
     bool includeMahsa = true,
     bool includeOther = true,
+    bool includeIran = false,
     List<String> customInputs = const <String>[],
   }) async {
     final unique = <String>{};
@@ -96,7 +94,7 @@ class ServerRepository {
 
     final sources = <String>[
       if (includeMahsa) ...mahsaFeeds,
-      if (includeOther) ...iranBundleFeeds,
+      if (includeIran) ...iranBundleFeeds,
       if (includeOther) ...otherFeeds,
     ];
     final responses = await Future.wait(sources.map(_fetchOne));
@@ -108,6 +106,15 @@ class ServerRepository {
 
     return unique.take(limit).toList(growable: false);
   }
+
+  /// Fetches only the dedicated Morpheus Iran bundle, without mixing it
+  /// into Mahsa or the other public feeds.
+  Future<List<String>> fetchIranLinks({int limit = 3000}) => fetchLinks(
+        limit: limit,
+        includeMahsa: false,
+        includeOther: false,
+        includeIran: true,
+      );
 
   void _addDecoded(Set<String> unique, String body, int limit) {
     final decoded = decodeFeed(body);
