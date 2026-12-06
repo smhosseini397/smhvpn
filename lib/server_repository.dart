@@ -37,10 +37,17 @@ class ServerRepository {
     'https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/main/mtn/sub_4.txt',
   ];
 
-  /// Other independent public community feeds.
-  static const otherFeeds = <String>[
+  /// Iran bundle from morpheusadam. The raw GitHub URL is the primary
+  /// source; jsDelivr is only a mirror fallback. Both are fetched on each
+  /// automatic refresh (app launch / resume) and on manual refresh.
+  static const iranBundleFeeds = <String>[
     'https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/iran.txt',
     'https://cdn.jsdelivr.net/gh/morpheusadam/v2ray-config@main/subs/bundles/iran.txt',
+  ];
+
+  /// Other independent public community feeds.
+  static const otherFeeds = <String>[
+    
     'https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/verified/configs_base64.txt',
     'https://cdn.jsdelivr.net/gh/0xRadikal/Free-v2ray-Configs@main/verified/configs_base64.txt',
     'https://raw.githubusercontent.com/3000S-HTTP/sNSub/main/output/best59_base64.txt',
@@ -86,6 +93,7 @@ class ServerRepository {
 
     final sources = <String>[
       if (includeMahsa) ...mahsaFeeds,
+      if (includeOther) ...iranBundleFeeds,
       if (includeOther) ...otherFeeds,
     ];
     final responses = await Future.wait(sources.map(_fetchOne));
