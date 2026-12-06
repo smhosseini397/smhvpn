@@ -149,23 +149,40 @@ class ServerRepository {
       caseSensitive: false,
     );
     final lines = trimmed.split(RegExp(r'\r?\n'));
-    if (lines.any((line) => uriPattern.hasMatch(_cleanLine(line)))) {
-      return lines.map(_cleanLine).where((line) => line.isNotEmpty).join('\n');
+    final hasPlainLinks = lines.any((line) => uriPattern.hasMatch(_cleanLine(line)));
+    if (hasPlainLinks) {
+      return lines
+          .map(_cleanLine)
+          .where((line) => line.isNotEmpty && !line.startsWith('#') && !line.startsWith('//'))
+          .join('\n');
     }
 
+    // Most subscription feeds are one Base64 document; some mirrors wrap the
+    // Base64 at 64/76 columns or use URL-safe Base64 without padding.
     final compact = trimmed.replaceAll(RegExp(r'\s+'), '');
     final whole = _tryBase64(compact);
-    if (whole != null && whole.contains('://')) return whole;
+    if (whole != null && whole.contains('://')) {
+      return whole
+          .split(RegExp(r'\r?\n'))
+          .map(_cleanLine)
+          .where((line) => uriPattern.hasMatch(line))
+          .join('\n');
+    }
 
+    // Also accept feeds that encode each link (or each line) separately.
     final decodedLines = <String>[];
     for (final rawLine in lines) {
       final line = _cleanLine(rawLine);
       if (line.isEmpty || line.startsWith('#') || line.startsWith('//')) continue;
-      final decoded = _tryBase64(line.replaceAll(RegExp(r'\s+'), ''));
-      if (decoded != null && decoded.contains('://')) {
-        decodedLines.addAll(decoded.split(RegExp(r'\r?\n')).map(_cleanLine));
-      } else if (uriPattern.hasMatch(line)) {
+      if (uriPattern.hasMatch(line)) {
         decodedLines.add(line);
+        continue;
+      }
+      final decoded = _tryBase64(line.replaceAll(RegExp(r'\s+'), ''));
+      if (decoded == null) continue;
+      for (final decodedLine in decoded.split(RegExp(r'\r?\n'))) {
+        final candidate = _cleanLine(decodedLine);
+        if (uriPattern.hasMatch(candidate)) decodedLines.add(candidate);
       }
     }
     return decodedLines.join('\n');
