@@ -115,8 +115,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   List<String> _customInputs = <String>[];
   late Future<void> _settingsReady;
   Completer<void>? _pingCompleter;
-  final Future<void> _pingFallbackQueue = Future<void>.value();
   int _pingRunId = 0;
+
+  // Probe a representative sample instead of launching thousands of proxy
+  // tests at once. All imported nodes remain visible; only tested successes
+  // can be selected automatically.
+  static const int _maxPingProbeCount = 120;
 
   DateTime? _connectedAt;
 
@@ -607,7 +611,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     });
 
     try {
-      final links = await _servers.fetchIranLinks(limit: 3000);
+      final links = await _servers.fetchIranLinks(limit: 120);
       if (!mounted) return;
       if (links.isEmpty) {
         setState(() {
@@ -654,7 +658,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       customInputs: _customInputs,
     );
     final iranLinks = _includeIranBundle
-        ? await _servers.fetchIranLinks(limit: 3000)
+        ? await _servers.fetchIranLinks(limit: 120)
         : <String>[];
 
     if (!mounted) return;
@@ -717,35 +721,72 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (combined.isNotEmpty) _startPingTests(combined);
   }
 
+  List<SingBoxServerConfig> _selectPingSample(
+    List<SingBoxServerConfig> servers,
+  ) {
+    if (servers.length <= _maxPingProbeCount) {
+      return List<SingBoxServerConfig>.from(servers);
+    }
+
+    // Evenly sample the full source list so the first 120 entries do not get
+    // an unfair advantage simply because they appear first in the feed.
+    final sample = <SingBoxServerConfig>[];
+    final usedIndexes = <int>{};
+    for (var i = 0; i < _maxPingProbeCount; i++) {
+      final index = (i * (servers.length - 1) /
+              (_maxPingProbeCount - 1))
+          .round();
+      if (usedIndexes.add(index)) sample.add(servers[index]);
+    }
+    return sample;
+  }
+
   void _startPingTests(List<SingBoxServerConfig> servers) {
-    _pingSubscription?.cancel();
+    final previousSubscription = _pingSubscription;
+    _pingSubscription = null;
+    if (previousSubscription != null) {
+      unawaited(previousSubscription.cancel());
+    }
+
     final previousPingCompleter = _pingCompleter;
     if (previousPingCompleter != null && !previousPingCompleter.isCompleted) {
       previousPingCompleter.complete();
     }
 
     final runId = ++_pingRunId;
-    _pingCompleter = Completer<void>();
+    final completer = Completer<void>();
+    _pingCompleter = completer;
     _pingResults.value = <String, String>{};
 
+    final probeServers = _selectPingSample(servers);
     if (mounted) {
-      setState(() => _pinging = true);
+      setState(() {
+        _pinging = probeServers.isNotEmpty;
+        if (probeServers.isNotEmpty) {
+          _message = 'در حال آزمایش ${probeServers.length} سرور از '
+              '${servers.length} سرور (نمونه‌گیری از کل فهرست)…';
+        }
+      });
+    }
+
+    if (probeServers.isEmpty) {
+      completer.complete();
+      return;
     }
 
     try {
-      // HEAD probe runs through the proxy and supports TCP/UDP proxy types.
       _pingSubscription = _vpn
           .pingServers(
-            servers,
+            probeServers,
             method: SingBoxPingMethod.proxyHead,
-            concurrency: 8,
-            timeout: const Duration(seconds: 5),
+            concurrency: 24,
+            timeout: const Duration(seconds: 4),
           )
           .listen(
         (result) {
           if (!mounted || runId != _pingRunId) return;
           SingBoxServerConfig? server;
-          for (final candidate in servers) {
+          for (final candidate in probeServers) {
             if (candidate.id.toString() == result.serverId.toString()) {
               server = candidate;
               break;
@@ -778,7 +819,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _finishPingRun(int runId) async {
-    await _pingFallbackQueue;
     if (!mounted || runId != _pingRunId) return;
     if (!(_pingCompleter?.isCompleted ?? true)) {
       _pingCompleter!.complete();
@@ -1134,32 +1174,41 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       setState(() => _message =
           '${imported.length} سرور آماده شد؛ در حال انتخاب سرور مناسب…');
 
-      // Give the background ping stream a short head start only. Never wait
-      // for the entire server list before starting a real connection attempt.
-      final pingCompleter = _pingCompleter;
-      if (pingCompleter != null && !pingCompleter.isCompleted) {
-        await Future.any<void>([
-          pingCompleter.future,
-          Future<void>.delayed(const Duration(seconds: 2)),
-        ]);
-      }
-      if (!isCurrent()) return;
-
       final candidates = <SingBoxServerConfig>[];
       if (_manualServerSelection && _selectedServerId != null) {
+        // Manual choice is allowed even if its background ping failed; the
+        // actual connection + tunnel verification below remains authoritative.
         final selected = imported.where(
           (server) => server.id.toString() == _selectedServerId,
         );
         if (selected.isNotEmpty) candidates.add(selected.first);
       } else {
-        final sorted = List<SingBoxServerConfig>.from(imported);
-        int delay(SingBoxServerConfig server) {
-          final value = _pingResults.value[server.id.toString()] ?? '';
-          final match = RegExp(r'Proxy (\d+) ms').firstMatch(value);
-          return int.tryParse(match?.group(1) ?? '') ?? (1 << 30);
+        // Automatic selection must wait for the probe sample to finish. The
+        // old two-second race often selected an untested node with no ping.
+        final pingCompleter = _pingCompleter;
+        if (pingCompleter != null && !pingCompleter.isCompleted) {
+          await pingCompleter.future;
         }
-        sorted.sort((a, b) => delay(a).compareTo(delay(b)));
-        candidates.addAll(sorted.take(20));
+        if (!isCurrent()) return;
+
+        final successful = <MapEntry<SingBoxServerConfig, int>>[];
+        for (final server in imported) {
+          final value = _pingResults.value[server.id.toString()] ?? '';
+          final match = RegExp(r'^Proxy (\d+) ms$').firstMatch(value);
+          final ping = int.tryParse(match?.group(1) ?? '');
+          if (ping != null && ping > 0) {
+            successful.add(MapEntry(server, ping));
+          }
+        }
+        successful.sort((a, b) => a.value.compareTo(b.value));
+        candidates.addAll(successful.take(20).map((item) => item.key));
+        if (candidates.isEmpty) {
+          throw StateError(
+            'هیچ‌یک از ${_selectPingSample(imported).length} سرور آزمایش‌شده '
+            'پاسخ موفق نداد. برای اتصال خودکار سرور سالمی تأیید نشد؛ '
+            'می‌توانید یک سرور را دستی انتخاب و آزمایش کنید.',
+          );
+        }
       }
 
       if (candidates.isEmpty) {
