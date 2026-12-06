@@ -61,8 +61,11 @@ class ServerRepository {
     'https://raw.githubusercontent.com/peasoft/NoMoreWalls/master/list.txt',
   ];
 
-  /// Backward-compatible name used by the repository tests.
-  static const feeds = otherFeeds;
+  /// Backward-compatible combined feed list used by existing callers/tests.
+  static const feeds = <String>[
+    ...iranBundleFeeds,
+    ...otherFeeds,
+  ];
 
   Future<List<String>> fetchLinks({
     int limit = 200,
