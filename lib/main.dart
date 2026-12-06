@@ -101,6 +101,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   String? _selectedServerId;
   String? _selectedServerName;
+  String? _connectedServerId;
+  int _connectRunId = 0;
+  bool _cancelRequested = false;
 
   bool _manualServerSelection = false;
 
@@ -392,6 +395,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
       if (status == SingBoxConnectionStatus.connected) {
         _connectedAt ??= DateTime.now();
+        _connectedServerId ??= _selectedServerId;
+
 
         _message =
             _manualServerSelection && _selectedServerName != null
@@ -401,9 +406,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _reconnectAttempts = 0;
       } else if (status == SingBoxConnectionStatus.connecting) {
         _message = 'در حال برقراری تونل امن و انتخاب سرور…';
-      } else if (status == SingBoxConnectionStatus.disconnected &&
-          !_busy) {
+      } else if (status == SingBoxConnectionStatus.disconnected) {
         _connectedAt = null;
+        _connectedServerId = null;
         _message = 'اتصال برقرار نیست.';
       }
     });
@@ -449,41 +454,63 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _toggle() async {
-    if (_busy) return;
-
-    if (_status == SingBoxConnectionStatus.connected ||
+    if (_busy || _pinging ||
         _status == SingBoxConnectionStatus.connecting) {
+      await _cancelCurrentOperation();
+      return;
+    }
+
+    if (_status == SingBoxConnectionStatus.connected) {
       _userRequestedDisconnect = true;
       _reconnectTimer?.cancel();
-
       setState(() {
         _busy = true;
         _message = 'در حال قطع اتصال…';
       });
-
       try {
         await _vpn.disconnect();
       } catch (e) {
-        if (mounted) {
-          setState(() {
-            _message = _friendlyError(e.toString());
-          });
-        }
+        if (mounted) setState(() => _message = _friendlyError(e.toString()));
       } finally {
-        if (mounted) {
-          setState(() {
-            _busy = false;
-          });
-        }
+        if (mounted) setState(() => _busy = false);
       }
-
       return;
     }
 
     _userRequestedDisconnect = false;
     _reconnectAttempts = 0;
-
     await _connect();
+  }
+
+  Future<void> _cancelCurrentOperation() async {
+    final wasConnecting = _busy ||
+        _status == SingBoxConnectionStatus.connecting;
+    _cancelRequested = true;
+    _connectRunId++;
+    _pingRunId++;
+    _userRequestedDisconnect = true;
+    _reconnectTimer?.cancel();
+    final subscription = _pingSubscription;
+    _pingSubscription = null;
+    try { await subscription?.cancel(); } catch (_) {}
+    final completer = _pingCompleter;
+    if (completer != null && !completer.isCompleted) completer.complete();
+    if (mounted) {
+      setState(() {
+        _pinging = false;
+        _busy = wasConnecting ? true : false;
+        _message = 'عملیات متوقف شد.';
+      });
+    }
+    if (wasConnecting) {
+      try { await _vpn.disconnect(); } catch (_) {}
+    }
+    if (mounted) {
+      setState(() {
+        _busy = false;
+        if (wasConnecting) _connectedServerId = null;
+      });
+    }
   }
 
   Future<void> _refreshServers({bool automatic = false}) async {
@@ -604,14 +631,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
 
     try {
-      // A server is considered usable ONLY when an HTTP request succeeds
-      // through that proxy. TCP handshake success is not a VPN health check.
+      // HEAD probe runs through the proxy and supports TCP/UDP proxy types.
       _pingSubscription = _vpn
           .pingServers(
             servers,
-            method: SingBoxPingMethod.proxyGet,
-            concurrency: 2,
-            timeout: const Duration(seconds: 12),
+            method: SingBoxPingMethod.proxyHead,
+            concurrency: 8,
+            timeout: const Duration(seconds: 5),
           )
           .listen(
         (result) {
@@ -796,8 +822,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           final ping =
                               pings[serverId] ?? pings[serverName];
 
-                          final isSelected =
-                              _selectedServerId == serverId;
+                          final isConnectedServer =
+                              _status == SingBoxConnectionStatus.connected &&
+                              _connectedServerId == serverId;
+                          final isSelected = isConnectedServer ||
+                              (_status != SingBoxConnectionStatus.connected &&
+                               _selectedServerId == serverId);
 
                           return ListTile(
                             selected: isSelected,
@@ -823,16 +853,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                               }
 
                               try {
-                                final verification = await _vpn.ping(
-                                  server,
-                                  method: SingBoxPingMethod.proxyGet,
-                                  timeout: const Duration(seconds: 12),
-                                );
-                                if (!verification.success) {
-                                  throw StateError(
-                                    'این سرور آزمون عبور HTTP از داخل پروکسی را نگذرانده است؛ اتصال فعلی حفظ شد.',
-                                  );
-                                }
+                                // Do not block manual selection on a ping endpoint.
+                                // A node may pass real traffic while its probe host is blocked.
                                 if (_status ==
                                     SingBoxConnectionStatus.connected) {
                                   // Newly imported nodes are not necessarily part
@@ -857,6 +879,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                   if (!mounted) return;
                                   setState(() {
                                     _selectedServerId = serverId;
+                                    _connectedServerId = serverId;
                                     _selectedServerName = serverName;
                                     _manualServerSelection = true;
                                     _userRequestedDisconnect = false;
@@ -908,10 +931,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                               textDirection: TextDirection.ltr,
                             ),
                             subtitle: Text(
-                              ping ??
-                                  (_pinging
-                                      ? 'در حال سنجش پینگ…'
-                                      : 'پینگ ثبت نشده'),
+                              isConnectedServer
+                                  ? 'متصل • ${ping ?? 'پینگ ثبت نشده'}'
+                                  : (ping ??
+                                      (_pinging
+                                          ? 'در حال سنجش پینگ…'
+                                          : 'پینگ ثبت نشده')),
                               maxLines: 1,
                               softWrap: false,
                               overflow: TextOverflow.ellipsis,
@@ -969,75 +994,55 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _connect({bool automatic = false}) async {
     if (_busy || !mounted) return;
     await _settingsReady;
+    if (!mounted) return;
+
+    final runId = ++_connectRunId;
+    _cancelRequested = false;
+    bool isCurrent() => mounted && runId == _connectRunId && !_cancelRequested;
 
     setState(() {
       _busy = true;
       _resetTrafficTotals();
-
       _message = automatic
           ? 'تلاش برای اتصال مجدد…'
-          : 'در حال دریافت سرورها و انتخاب کم‌پینگ‌ترین گزینه…';
+          : 'در حال آماده‌سازی سرورها و انتخاب بهترین گزینه…';
     });
 
     try {
       if (_serverConfigs.isEmpty || automatic) {
         await _loadServerList();
       }
+      if (!isCurrent()) return;
 
-      if (!mounted) return;
-
-      final List<SingBoxServerConfig> imported = _serverConfigs;
-
+      final imported = _serverConfigs;
       if (imported.isEmpty) {
-        setState(() {
-          _message =
-              'هیچ سرور قابل استفاده‌ای دریافت نشد. منابع فعال، لینک‌ها یا دسترسی اینترنت را بررسی کنید.';
-        });
-
+        setState(() => _message =
+            'هیچ سرور قابل استفاده‌ای دریافت نشد. منابع فعال، لینک‌ها یا دسترسی اینترنت را بررسی کنید.');
         return;
       }
 
-      setState(() {
-        _message =
-            '${imported.length} سرور آماده شد؛ در حال اتصال و سنجش تأخیر واقعی…';
-      });
+      setState(() => _message =
+          '${imported.length} سرور آماده شد؛ در حال انتخاب سرور مناسب…');
 
-      // Run proxy-level tests to rank nodes, but do not use one failed
-      // endpoint as a reason to discard a node before a real connection try.
+      // Give the background ping stream a short head start only. Never wait
+      // for the entire server list before starting a real connection attempt.
       final pingCompleter = _pingCompleter;
       if (pingCompleter != null && !pingCompleter.isCompleted) {
-        try {
-          await pingCompleter.future.timeout(const Duration(seconds: 45));
-        } catch (_) {}
+        await Future.any<void>([
+          pingCompleter.future,
+          Future<void>.delayed(const Duration(seconds: 2)),
+        ]);
       }
+      if (!isCurrent()) return;
 
       final candidates = <SingBoxServerConfig>[];
       if (_manualServerSelection && _selectedServerId != null) {
         final selected = imported.where(
-          (s) => s.id.toString() == _selectedServerId,
+          (server) => server.id.toString() == _selectedServerId,
         );
-        if (selected.isNotEmpty) {
-          final chosen = selected.first;
-          // A failed HTTP probe is not proof that the node cannot connect:
-          // the probe host itself may be blocked. Always try the user's node.
-          candidates.add(chosen);
-          try {
-            final check = await _vpn.ping(
-              chosen,
-              method: SingBoxPingMethod.proxyGet,
-              timeout: const Duration(seconds: 8),
-            );
-            if (check.success && check.ping > 0) {
-              _setPingResult(chosen, 'Proxy ${check.ping} ms');
-            }
-          } catch (_) {
-            // Continue with a real tunnel attempt.
-          }
-        }
+        if (selected.isNotEmpty) candidates.add(selected.first);
       } else {
         final sorted = List<SingBoxServerConfig>.from(imported);
-        // Put successful proxy-GET probes first, but do not discard every
-        // other node: probe endpoints can be blocked independently.
         int delay(SingBoxServerConfig server) {
           final value = _pingResults.value[server.id.toString()] ?? '';
           final match = RegExp(r'Proxy (\d+) ms').firstMatch(value);
@@ -1054,82 +1059,60 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       Object? lastConnectError;
       var connectedToCandidate = false;
       for (final candidate in candidates) {
-        if (!mounted) return;
+        if (!isCurrent()) return;
         try {
-          if (mounted) {
-            setState(() => _message =
-                'در حال آزمایش اتصال واقعی به ${candidate.name}…');
-          }
+          setState(() => _message =
+              'در حال اتصال واقعی به ${candidate.name}…');
           await _vpn.setActiveServerConfig(candidate.id.toString());
+          if (!isCurrent()) return;
           await _vpn.connectToActiveServer();
-          try {
-            await _vpn.setClashMode('Global');
-          } catch (_) {}
+          if (!isCurrent()) return;
+          try { await _vpn.setClashMode('Global'); } catch (_) {}
           await Future<void>.delayed(const Duration(seconds: 2));
+          if (!isCurrent()) return;
           await _verifyTunnelTraffic();
+          if (!isCurrent()) return;
           _selectedServerId = candidate.id.toString();
           _selectedServerName = candidate.name.toString();
+          _connectedServerId = candidate.id.toString();
+          _manualServerSelection = _manualServerSelection &&
+              _selectedServerId == candidate.id.toString();
           _userRequestedDisconnect = false;
           connectedToCandidate = true;
           break;
         } catch (error) {
+          if (!isCurrent()) return;
           lastConnectError = error;
-          _userRequestedDisconnect = true;
           try { await _vpn.disconnect(); } catch (_) {}
         }
       }
+      if (!isCurrent()) return;
       if (!connectedToCandidate) {
         throw StateError(
           'اتصال واقعی به کانفیگ‌های بررسی‌شده برقرار نشد. آخرین خطا: $lastConnectError',
         );
       }
 
-      try {
-        await _vpn.setClashMode('Global');
-      } catch (_) {
-        // Keep the connection alive if modes are unavailable.
-      }
-
-      // Connection status is owned by sing-box's status stream. Do not mark
-      // the UI connected merely because the start command returned.
+      try { await _vpn.setClashMode('Global'); } catch (_) {}
+      if (!isCurrent()) return;
       await _runRealUrlTest();
-      if (mounted) {
-        setState(() {
-          _message =
-              'دستور اتصال ارسال شد؛ وضعیت تونل از موتور VPN دریافت می‌شود.';
-        });
+      if (isCurrent()) {
+        setState(() => _message =
+            'اتصال برقرار شد؛ سرور فعال: ${_selectedServerName ?? 'نامشخص'}');
       }
     } on SingBoxPermissionException {
-      if (mounted) {
-        setState(() {
-          _message =
-              'مجوز اتصال VPN در پنجره اندروید تأیید نشد.';
-        });
-      }
+      if (isCurrent()) setState(() => _message =
+          'مجوز اتصال VPN در پنجره اندروید تأیید نشد.');
     } on SingBoxTimeoutException {
-      if (mounted) {
-        setState(() {
-          _message =
-              'در زمان تعیین‌شده اتصالی برقرار نشد. سرورهای عمومی ممکن است از کار افتاده باشند.';
-        });
-      }
+      if (isCurrent()) setState(() => _message =
+          'در زمان تعیین‌شده اتصالی برقرار نشد. سرورهای عمومی ممکن است از کار افتاده باشند.');
     } on SingBoxException catch (e) {
-      if (mounted) {
-        setState(() {
-          _message = _friendlyError(e.message);
-        });
-      }
+      if (isCurrent()) setState(() => _message = _friendlyError(e.message));
     } catch (e) {
-      if (mounted) {
-        setState(() {
-          _message = _friendlyError(e.toString());
-        });
-      }
+      if (isCurrent()) setState(() => _message = _friendlyError(e.toString()));
     } finally {
-      if (mounted) {
-        setState(() {
-          _busy = false;
-        });
+      if (mounted && runId == _connectRunId) {
+        setState(() => _busy = false);
       }
     }
   }
@@ -1292,7 +1275,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 button: true,
                 label: _isConnected ? 'قطع اتصال' : 'اتصال',
                 child: GestureDetector(
-                  onTap: _busy ? null : _toggle,
+                  onTap: _toggle,
                   child: AnimatedContainer(
                     duration: const Duration(milliseconds: 220),
                     width: 230,
@@ -1324,10 +1307,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             width: 2,
                           ),
                         ),
-                        child: _isConnecting
-                            ? const Center(
-                                child: CircularProgressIndicator(),
-                              )
+                        child: (_busy || _pinging ||
+                                _status == SingBoxConnectionStatus.connecting)
+                            ? const Icon(Icons.stop_rounded, color: Colors.orangeAccent, size: 76)
                             : Icon(
                                 _isConnected
                                     ? Icons.lock_rounded
@@ -1342,9 +1324,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               ),
               const SizedBox(height: 28),
               Text(
-                _isConnected
-                    ? 'متصل'
-                    : (_isConnecting ? 'در حال اتصال' : 'قطع'),
+                (_busy || _pinging || _status == SingBoxConnectionStatus.connecting)
+                    ? 'برای توقف لمس کنید'
+                    : (_isConnected ? 'متصل' : 'قطع'),
                 style: TextStyle(
                   fontSize: 27,
                   fontWeight: FontWeight.w800,
