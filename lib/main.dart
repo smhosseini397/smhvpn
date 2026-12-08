@@ -2,7 +2,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:sing_box/sing_box.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -760,7 +760,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (!mounted) return;
 
     final hasPublicSources = _includeMahsa || _includeOtherFree;
-    final hasCustomSources = enabledCustomInputs.isNotEmpty;
 
     if (publicLinks.isEmpty && enabledCustomInputs.isEmpty && iranLinks.isEmpty &&
         hasPublicSources && _includeIranBundle) {
