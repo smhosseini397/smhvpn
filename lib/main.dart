@@ -1,5 +1,6 @@
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
@@ -713,6 +714,31 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return 'smh-manual-$hash';
   }
 
+  // Keep Xray certificate-pin metadata in ServerRepository's normalized
+  // profile (and in its tests), but this bundled sing-box core rejects the
+  // certificate_pin_sha256 TLS field. Remove only that unsupported key at the
+  // final native-import boundary; SNI and normal platform TLS verification
+  // remain enabled.
+  String _removeUnsupportedTlsPinForNativeImport(String profileJson) {
+    try {
+      final decoded = jsonDecode(profileJson);
+      if (decoded is! Map) return profileJson;
+      final root = Map<String, dynamic>.from(decoded);
+      final outbounds = root['outbounds'];
+      if (outbounds is! List) return profileJson;
+      for (final item in outbounds) {
+        if (item is! Map) continue;
+        final tls = item['tls'];
+        if (tls is Map) {
+          tls.remove('certificate_pin_sha256');
+        }
+      }
+      return jsonEncode(root);
+    } catch (_) {
+      return profileJson;
+    }
+  }
+
   Future<List<SingBoxServerConfig>> _importManualSource(
     String source,
     String subscriptionId,
@@ -736,7 +762,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     await _vpn.clearServerConfigs(subscriptionId: subscriptionId);
     for (final profileJson in jsonProfiles) {
       imported.addAll((await _vpn.importServerConfigs(
-        profileJson,
+        _removeUnsupportedTlsPinForNativeImport(profileJson),
         subscriptionId: subscriptionId,
       )).cast<SingBoxServerConfig>());
     }
