@@ -20,6 +20,39 @@ void main() {
       expect(ServerRepository.decodeFeed(payload), payload);
     });
 
+    test('converts Xray VLESS WebSocket TLS JSON to a share link', () {
+      const xray = '''{
+        "remarks": "IR Netherlands",
+        "outbounds": [{
+          "tag": "proxy",
+          "protocol": "vless",
+          "settings": {"vnext": [{
+            "address": "37.32.44.70",
+            "port": 443,
+            "users": [{"id": "deadcde7-5ead-542b-9aaf-5e0d0426ff89", "encryption": "none"}]
+          }]},
+          "streamSettings": {
+            "network": "ws",
+            "security": "tls",
+            "tlsSettings": {"serverName": "asset.aparat.com"},
+            "wsSettings": {"path": "/u/l/w/RXLEvg1sIb3uJFm0", "headers": {"Host": "vod.ufduiudud.site"}}
+          }
+        }]
+      }''';
+      final decoded = jsonDecode(ServerRepository.decodeFeed(xray)) as Map<String, dynamic>;
+      final outbound = (decoded['outbounds'] as List).first as Map<String, dynamic>;
+      expect(outbound['type'], 'vless');
+      expect(outbound['server'], '37.32.44.70');
+      expect(outbound['server_port'], 443);
+      final tls = outbound['tls'] as Map<String, dynamic>;
+      expect(tls['server_name'], 'asset.aparat.com');
+      expect(tls['certificate_pin_sha256'], 'fc0c5a6d1f82a4a1d2b01ff17aa0574a8a016cacce4b8d82a422765f0048a146');
+      final transport = outbound['transport'] as Map<String, dynamic>;
+      expect(transport['type'], 'ws');
+      expect(transport['path'], '/u/l/w/RXLEvg1sIb3uJFm0');
+      expect((transport['headers'] as Map)['Host'], 'vod.ufduiudud.site');
+    });
+
     test('decodes base64 subscription payloads', () {
       const payload = 'vless://uuid@node.example.net:443#one\ntrojan://password@node2.example.net:443#two';
       final encoded = base64.encode(utf8.encode(payload));
