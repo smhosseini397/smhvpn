@@ -207,7 +207,7 @@ class ServerRepository {
     if (trimmed.isEmpty) return '';
 
     // Accept a complete Xray JSON profile as a manual import. Convert supported
-    // VLESS outbounds to standard share links understood by the sing-box importer.
+    // VLESS outbounds to native sing-box outbound JSON for the importer.
     if (trimmed.startsWith('{')) {
       final converted = _xrayJsonToSingBoxJson(trimmed);
       if (converted.isNotEmpty) return converted;
@@ -260,93 +260,152 @@ class ServerRepository {
 
   static String _xrayJsonToSingBoxJson(String source) {
     try {
-      final root = jsonDecode(source);
-      if (root is! Map<String, dynamic>) return '';
+      final decodedRoot = jsonDecode(source);
+      if (decodedRoot is! Map) return '';
+      final root = Map<String, dynamic>.from(decodedRoot);
       final rawOutbounds = root['outbounds'];
       if (rawOutbounds is! List) return '';
+
       final converted = <Map<String, dynamic>>[];
       for (final raw in rawOutbounds) {
         if (raw is! Map) continue;
         final outbound = Map<String, dynamic>.from(raw);
-        if ((outbound['protocol'] ?? '').toString().toLowerCase() != 'vless') continue;
+        if ((outbound['protocol'] ?? '').toString().toLowerCase() != 'vless') {
+          continue;
+        }
+
         final settings = outbound['settings'];
         if (settings is! Map) continue;
         final vnext = settings['vnext'];
         if (vnext is! List || vnext.isEmpty || vnext.first is! Map) continue;
+
         final server = Map<String, dynamic>.from(vnext.first as Map);
         final users = server['users'];
         if (users is! List || users.isEmpty || users.first is! Map) continue;
-        final user = Map<String, dynamic>.from(users.first as Map);
-        final uuid = (user['id'] ?? '').toString();
-        final address = (server['address'] ?? '').toString();
-        final port = int.tryParse((server['port'] ?? '').toString());
-        if (uuid.isEmpty || address.isEmpty || port == null) continue;
 
+        final user = Map<String, dynamic>.from(users.first as Map);
+        final uuid = (user['id'] ?? '').toString().trim();
+        final address = (server['address'] ?? '').toString().trim();
+        final port = int.tryParse((server['port'] ?? '').toString());
+        if (uuid.isEmpty || address.isEmpty || port == null || port < 1 || port > 65535) {
+          continue;
+        }
+
+        // The root remarks are the human-facing profile name in Xray exports.
+        // Prefer it to the usually generic outbound tag (often just "proxy").
         final result = <String, dynamic>{
           'type': 'vless',
-          'tag': (outbound['tag'] ?? root['remarks'] ?? 'Xray VLESS').toString(),
+          'tag': (root['remarks'] ?? outbound['tag'] ?? 'Xray VLESS').toString(),
           'server': address,
           'server_port': port,
           'uuid': uuid,
-          'packet_encoding': 'xudp',
         };
-        if (user['flow'] != null && user['flow'].toString().isNotEmpty) {
-          result['flow'] = user['flow'].toString();
+        final flow = user['flow']?.toString().trim() ?? '';
+        if (flow.isNotEmpty) result['flow'] = flow;
+        final encryption = user['encryption']?.toString().trim() ?? '';
+        if (encryption.isNotEmpty && encryption.toLowerCase() != 'none') {
+          result['encryption'] = encryption;
         }
 
-        final stream = outbound['streamSettings'];
+        final stream = outbound['streamSettings'] ?? outbound['stream_settings'];
         if (stream is Map) {
           final network = (stream['network'] ?? 'tcp').toString().toLowerCase();
           final security = (stream['security'] ?? 'none').toString().toLowerCase();
+
           if (security == 'tls') {
-            final tlsSettings = stream['tlsSettings'];
+            final rawTls = stream['tlsSettings'] ?? stream['tls_settings'];
             final tls = <String, dynamic>{'enabled': true};
-            if (tlsSettings is Map) {
-              if (tlsSettings['serverName'] != null) {
-                tls['server_name'] = tlsSettings['serverName'].toString();
+            if (rawTls is Map) {
+              final tlsSettings = Map<String, dynamic>.from(rawTls);
+              final serverName = tlsSettings['serverName'] ?? tlsSettings['server_name'];
+              if (serverName != null && serverName.toString().trim().isNotEmpty) {
+                tls['server_name'] = serverName.toString().trim();
               }
-              // Xray's pinnedPeerCertSha256 is a full-certificate SHA-256
-              // hex pin. sing-box's certificate_pin_sha256 uses the same hash.
-              final pin = tlsSettings['pinnedPeerCertSha256'];
+
+              // Xray pinnedPeerCertSha256 and sing-box certificate_pin_sha256
+              // both use a SHA-256 fingerprint of the full DER certificate in hex.
+              final pin = tlsSettings['pinnedPeerCertSha256'] ??
+                  tlsSettings['pinned_peer_cert_sha256'];
               if (pin is String && pin.trim().isNotEmpty) {
                 tls['certificate_pin_sha256'] = pin.trim();
               }
-              if (tlsSettings['alpn'] is List) tls['alpn'] = tlsSettings['alpn'];
+              if (tlsSettings['alpn'] is List) {
+                tls['alpn'] = (tlsSettings['alpn'] as List)
+                    .map((item) => item.toString())
+                    .toList(growable: false);
+              }
+              final allowInsecure = tlsSettings['allowInsecure'] ?? tlsSettings['allow_insecure'];
+              if (allowInsecure == true) tls['insecure'] = true;
             }
             result['tls'] = tls;
           } else if (security == 'reality') {
-            final realitySettings = stream['realitySettings'];
+            final rawReality = stream['realitySettings'] ?? stream['reality_settings'];
             final reality = <String, dynamic>{'enabled': true};
-            if (realitySettings is Map) {
-              if (realitySettings['serverName'] != null) reality['server_name'] = realitySettings['serverName'].toString();
-              if (realitySettings['publicKey'] != null) reality['public_key'] = realitySettings['publicKey'].toString();
-              if (realitySettings['shortId'] != null) reality['short_id'] = realitySettings['shortId'].toString();
+            if (rawReality is Map) {
+              final realitySettings = Map<String, dynamic>.from(rawReality);
+              final serverName = realitySettings['serverName'] ?? realitySettings['server_name'];
+              final publicKey = realitySettings['publicKey'] ?? realitySettings['public_key'];
+              final shortId = realitySettings['shortId'] ?? realitySettings['short_id'];
+              if (serverName != null) reality['server_name'] = serverName.toString();
+              if (publicKey != null) reality['public_key'] = publicKey.toString();
+              if (shortId != null) reality['short_id'] = shortId.toString();
             }
             result['tls'] = reality;
           }
+
           if (network == 'ws') {
-            final wsSettings = stream['wsSettings'];
+            final rawWs = stream['wsSettings'] ?? stream['ws_settings'];
             final transport = <String, dynamic>{'type': 'ws'};
-            if (wsSettings is Map) {
-              if (wsSettings['path'] != null) transport['path'] = wsSettings['path'].toString();
-              final headers = wsSettings['headers'];
-              if (headers is Map && headers['Host'] != null) {
-                transport['headers'] = <String, dynamic>{'Host': headers['Host'].toString()};
+            if (rawWs is Map) {
+              final wsSettings = Map<String, dynamic>.from(rawWs);
+              final path = wsSettings['path'];
+              if (path != null && path.toString().isNotEmpty) {
+                transport['path'] = path.toString();
+              }
+
+              // Keep every supplied WebSocket header, not just Host. Some
+              // gateways validate User-Agent or other custom request headers.
+              final rawHeaders = wsSettings['headers'];
+              if (rawHeaders is Map) {
+                final headers = <String, String>{};
+                rawHeaders.forEach((key, value) {
+                  if (key != null && value != null) {
+                    headers[key.toString()] = value.toString();
+                  }
+                });
+                if (headers.isNotEmpty) transport['headers'] = headers;
+              }
+
+              final maxEarlyData = wsSettings['maxEarlyData'] ?? wsSettings['max_early_data'];
+              if (maxEarlyData is num && maxEarlyData > 0) {
+                transport['max_early_data'] = maxEarlyData;
+              }
+              final earlyDataHeader = wsSettings['earlyDataHeaderName'] ??
+                  wsSettings['early_data_header_name'];
+              if (earlyDataHeader != null && earlyDataHeader.toString().isNotEmpty) {
+                transport['early_data_header_name'] = earlyDataHeader.toString();
               }
             }
             result['transport'] = transport;
           } else if (network == 'grpc') {
-            final grpc = stream['grpcSettings'];
+            final rawGrpc = stream['grpcSettings'] ?? stream['grpc_settings'];
             final transport = <String, dynamic>{'type': 'grpc'};
-            if (grpc is Map && grpc['serviceName'] != null) {
-              transport['service_name'] = grpc['serviceName'].toString();
+            if (rawGrpc is Map) {
+              final grpc = Map<String, dynamic>.from(rawGrpc);
+              final serviceName = grpc['serviceName'] ?? grpc['service_name'];
+              if (serviceName != null) transport['service_name'] = serviceName.toString();
             }
             result['transport'] = transport;
           }
         }
+
         converted.add(result);
       }
+
       if (converted.isEmpty) return '';
+      // importServerConfigs accepts a sing-box config containing outbounds;
+      // inbound, DNS and Xray routing policy are app-level concerns and are
+      // intentionally not copied into an individual server profile.
       return jsonEncode(<String, dynamic>{'outbounds': converted});
     } catch (_) {
       return '';
