@@ -20,7 +20,7 @@ void main() {
       expect(ServerRepository.decodeFeed(payload), payload);
     });
 
-    test('converts Xray VLESS WebSocket TLS JSON to a share link', () {
+    test('converts Xray VLESS WebSocket TLS JSON to sing-box JSON', () {
       const xray = '''{
         "remarks": "IR Netherlands",
         "outbounds": [{
@@ -34,7 +34,7 @@ void main() {
           "streamSettings": {
             "network": "ws",
             "security": "tls",
-            "tlsSettings": {"serverName": "asset.aparat.com"},
+            "tlsSettings": {"serverName": "asset.aparat.com", "pinnedPeerCertSha256": "fc0c5a6d1f82a4a1d2b01ff17aa0574a8a016cacce4b8d82a422765f0048a146"},
             "wsSettings": {"path": "/u/l/w/RXLEvg1sIb3uJFm0", "headers": {"Host": "vod.ufduiudud.site"}}
           }
         }]
