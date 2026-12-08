@@ -280,16 +280,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   ),
                   const Divider(),
                   const Text(
-                    'افزودن لینک کانفیگ یا لینک ساب',
+                    'افزودن لینک، اشتراک یا فایل JSON کانفیگ',
                     style: TextStyle(fontWeight: FontWeight.bold),
                   ),
                   const SizedBox(height: 8),
                   TextField(
                     controller: controller,
-                    minLines: 1,
-                    maxLines: 3,
+                    minLines: 3,
+                    maxLines: 8,
+                    keyboardType: TextInputType.multiline,
                     decoration: InputDecoration(
-                      hintText: 'https://... یا vless://... یا متن Base64',
+                      hintText: 'لینک https:// یا vless://، متن Base64 یا JSON کامل Xray / sing-box را اینجا جای‌گذاری کنید',
                       border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                       suffixIcon: IconButton(
                         tooltip: 'افزودن',
@@ -297,6 +298,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         onPressed: () {
                           final value = controller.text.trim();
                           if (value.isEmpty) return;
+                          if (value.startsWith('{') &&
+                              ServerRepository.normalizeManualJson(value).isEmpty) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('JSON معتبر نیست یا هیچ کانفیگ پشتیبانی‌شده‌ای در بخش outbounds ندارد.'),
+                              ),
+                            );
+                            return;
+                          }
                           setDialogState(() {
                             if (!inputs.contains(value)) inputs.add(value);
                             controller.clear();

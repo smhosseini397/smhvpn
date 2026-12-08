@@ -90,12 +90,8 @@ class ServerRepository {
         final body = await _fetchOne(value);
         if (body != null) _addDecoded(unique, body, limit);
       } else if (value.startsWith('{')) {
-        final converted = _xrayJsonToSingBoxJson(value);
-        if (converted.isNotEmpty) {
-          unique.add(converted);
-        } else {
-          _addDecoded(unique, value, limit);
-        }
+        final normalized = normalizeManualJson(value);
+        if (normalized.isNotEmpty) unique.add(normalized);
       } else {
         _addDecoded(unique, value, limit);
       }
@@ -157,8 +153,8 @@ class ServerRepository {
   void _addDecoded(Set<String> unique, String body, int limit) {
     final trimmed = body.replaceFirst('\uFEFF', '').trim();
     if (trimmed.startsWith('{')) {
-      final converted = _xrayJsonToSingBoxJson(trimmed);
-      if (converted.isNotEmpty) unique.add(converted);
+      final normalized = normalizeManualJson(trimmed);
+      if (normalized.isNotEmpty) unique.add(normalized);
       return;
     }
     final decoded = decodeFeed(body);
@@ -209,8 +205,7 @@ class ServerRepository {
     // Accept a complete Xray JSON profile as a manual import. Convert supported
     // VLESS outbounds to native sing-box outbound JSON for the importer.
     if (trimmed.startsWith('{')) {
-      final converted = _xrayJsonToSingBoxJson(trimmed);
-      if (converted.isNotEmpty) return converted;
+      return normalizeManualJson(trimmed);
     }
 
     final uriPattern = RegExp(
@@ -257,6 +252,35 @@ class ServerRepository {
     return decodedLines.join('\n');
   }
 
+
+  /// Converts a pasted Xray JSON profile to the sing-box outbound format
+  /// accepted by SingBox.importServerConfigs. Already-native sing-box JSON is
+  /// passed through unchanged. Returning an empty string means the JSON does
+  /// not contain a supported proxy profile.
+  static String normalizeManualJson(String source) {
+    try {
+      final decoded = jsonDecode(source);
+      if (decoded is! Map) return '';
+      final root = Map<String, dynamic>.from(decoded);
+      final outbounds = root['outbounds'];
+      if (outbounds is! List || outbounds.isEmpty) return '';
+
+      final hasXrayOutbounds = outbounds.any((item) =>
+          item is Map && (item['protocol']?.toString().isNotEmpty ?? false));
+      if (hasXrayOutbounds) return _xrayJsonToSingBoxJson(source);
+
+      // sing-box JSON uses `type` and `server`; preserve the complete object
+      // so importServerConfigs can extract its proxy outbounds/endpoints.
+      final hasSingBoxProxy = outbounds.any((item) =>
+          item is Map &&
+          (item['type']?.toString().isNotEmpty ?? false) &&
+          (item['server']?.toString().isNotEmpty ?? false));
+      if (hasSingBoxProxy) return jsonEncode(root);
+      return '';
+    } catch (_) {
+      return '';
+    }
+  }
 
   static String _xrayJsonToSingBoxJson(String source) {
     try {
