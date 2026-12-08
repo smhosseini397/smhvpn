@@ -346,13 +346,10 @@ class ServerRepository {
                 tls['server_name'] = serverName.toString().trim();
               }
 
-              // Xray pinnedPeerCertSha256 and sing-box certificate_pin_sha256
-              // both use a SHA-256 fingerprint of the full DER certificate in hex.
-              final pin = tlsSettings['pinnedPeerCertSha256'] ??
-                  tlsSettings['pinned_peer_cert_sha256'];
-              if (pin is String && pin.trim().isNotEmpty) {
-                tls['certificate_pin_sha256'] = pin.trim();
-              }
+              // The sing_box core bundled by this app rejects
+              // certificate_pin_sha256 during config decoding. Keep normal
+              // TLS verification via server_name and omit Xray's optional
+              // certificate pin so the imported profile remains loadable.
               if (tlsSettings['alpn'] is List) {
                 tls['alpn'] = (tlsSettings['alpn'] as List)
                     .map((item) => item.toString())
