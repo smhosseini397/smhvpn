@@ -116,6 +116,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _includeIranBundle = true;
   bool _includeCustomInputs = true;
   List<String> _customInputs = <String>[];
+  final Map<String, bool> _manualConfigEnabled = <String, bool>{};
   late Future<void> _settingsReady;
   Completer<void>? _pingCompleter;
   int _pingRunId = 0;
@@ -142,7 +143,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
 
     _settingsReady = _loadPreferences();
-    _startAutomaticServerRefresh();
+    // Feeds are refreshed only when the user presses Refresh.
     _status = _vpn.status;
 
     _statusSubscription =
@@ -198,32 +199,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _requestNotificationPermission();
   }
 
-  void _startAutomaticServerRefresh() {
-    // Fetch feeds once whenever the app is opened. No periodic background timer.
-    unawaited(() async {
-      await _settingsReady;
-      if (!mounted) return;
-      await _refreshServers(automatic: true);
-    }());
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
-      _needsRefreshOnResume = true;
-      return;
-    }
-
-    if (state == AppLifecycleState.resumed &&
-        mounted &&
-        _needsRefreshOnResume) {
-      _needsRefreshOnResume = false;
-      if (!_busy && !_refreshingServers) {
-        unawaited(_refreshServers(automatic: true));
-      }
-    }
-  }
-
   Future<void> _loadPreferences() async {
     final prefs = await SharedPreferences.getInstance();
     if (!mounted) return;
@@ -233,6 +208,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _includeIranBundle = prefs.getBool('includeIranBundle') ?? true;
       _includeCustomInputs = prefs.getBool('includeCustomInputs') ?? true;
       _customInputs = prefs.getStringList('customVpnInputs') ?? <String>[];
+      final savedManual = prefs.getStringList('manualConfigDisabled') ?? <String>[];
+      _manualConfigEnabled
+        ..clear()
+        ..addEntries(savedManual.map((name) => MapEntry(name, false)));
     });
   }
 
@@ -243,6 +222,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     await prefs.setBool('includeIranBundle', _includeIranBundle);
     await prefs.setBool('includeCustomInputs', _includeCustomInputs);
     await prefs.setStringList('customVpnInputs', _customInputs);
+    await prefs.setStringList(
+      'manualConfigDisabled',
+      _manualConfigEnabled.entries
+          .where((entry) => !entry.value)
+          .map((entry) => entry.key)
+          .toList(growable: false),
+    );
   }
 
   Future<void> _showSettings() async {
@@ -455,19 +441,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         status == SingBoxConnectionStatus.disconnected &&
         !_userRequestedDisconnect) {
       _scheduleReconnect();
-    } else if (wasConnected &&
-        status == SingBoxConnectionStatus.disconnected &&
-        _userRequestedDisconnect) {
-      // Refresh only after a deliberate disconnect; never replace the server
-      // list while the active tunnel is running.
-      Future<void>.delayed(const Duration(seconds: 2), () {
-        if (mounted &&
-            _status == SingBoxConnectionStatus.disconnected &&
-            !_busy &&
-            !_refreshingServers) {
-          unawaited(_refreshServers(automatic: true));
-        }
-      });
     }
   }
 
@@ -577,10 +550,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (mounted && _serverConfigs.isNotEmpty) {
         _lastSuccessfulServerRefresh = DateTime.now();
         if (automatic) {
-          setState(() {
-            _message =
-                '${_serverConfigs.length} سرور به‌روزرسانی شد؛ آخرین بررسی خودکار: ${_formatRefreshTime(_lastSuccessfulServerRefresh!)}';
-          });
+          setState(() => _message = '${_serverConfigs.length} سرور دریافت شد.');
         }
       }
     } catch (e) {
@@ -662,7 +632,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _lastSuccessfulServerRefresh = DateTime.now();
         _message = 'سرورهای ایران به‌روزرسانی شدند: ${imported.length} کانفیگ قابل‌خواندن.';
       });
-      if (combined.isNotEmpty) _startPingTests(combined);
+      final pingable = combined.where(_isConfigPingEnabled).toList(growable: false);
+    if (pingable.isNotEmpty) {
+      _startPingTests(pingable);
+    } else {
+      _stopPingTests();
+    }
     } catch (error) {
       if (mounted) setState(() => _message = _friendlyError(error.toString()));
     } finally {
@@ -743,10 +718,26 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       )).cast<SingBoxServerConfig>();
     }
     if (customLinks.isNotEmpty) {
-      customImported = (await _vpn.importServerConfigs(
-        customLinks.join('\n'),
-        subscriptionId: 'smh-custom',
-      )).cast<SingBoxServerConfig>();
+      final jsonProfiles = customLinks
+          .where((item) => item.trimLeft().startsWith('{'))
+          .toList(growable: false);
+      final shareLinks = customLinks
+          .where((item) => !item.trimLeft().startsWith('{'))
+          .toList(growable: false);
+      final newlyImported = <SingBoxServerConfig>[];
+      for (final profileJson in jsonProfiles) {
+        newlyImported.addAll((await _vpn.importServerConfigs(
+          profileJson,
+          subscriptionId: 'smh-custom',
+        )).cast<SingBoxServerConfig>());
+      }
+      if (shareLinks.isNotEmpty) {
+        newlyImported.addAll((await _vpn.importServerConfigs(
+          shareLinks.join('\n'),
+          subscriptionId: 'smh-custom',
+        )).cast<SingBoxServerConfig>());
+      }
+      customImported = newlyImported;
     }
     if (iranLinks.isNotEmpty) {
       iranImported = (await _vpn.importServerConfigs(
@@ -771,7 +762,76 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           : '${combined.length} سرور دریافت شد؛ ایران: ${iranImported.length}، منابع عمومی: ${publicImported.length}، دستی: ${customImported.length}؛ در حال سنجش تأخیر…';
     });
 
-    if (combined.isNotEmpty) _startPingTests(combined);
+    final pingable = combined.where(_isConfigPingEnabled).toList(growable: false);
+    if (pingable.isNotEmpty) {
+      _startPingTests(pingable);
+    } else {
+      _stopPingTests();
+    }
+  }
+
+  bool _isManualConfig(SingBoxServerConfig server) =>
+      _customServerConfigs.any((item) => item.id.toString() == server.id.toString());
+
+  String _manualConfigKey(SingBoxServerConfig server) =>
+      server.name.toString().trim();
+
+  bool _isConfigPingEnabled(SingBoxServerConfig server) {
+    if (!_isManualConfig(server)) return true;
+    return _manualConfigEnabled[_manualConfigKey(server)] ?? true;
+  }
+
+  Future<void> _setManualConfigEnabled(
+    SingBoxServerConfig server, bool enabled,
+  ) async {
+    final id = server.id.toString();
+    if (!enabled && _connectedServerId == id && _isConnected) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('ابتدا اتصال این کانفیگ را قطع کنید.')),
+        );
+      }
+      return;
+    }
+    final key = _manualConfigKey(server);
+    setState(() {
+      _manualConfigEnabled[key] = enabled;
+      if (!enabled && _selectedServerId == id) {
+        _selectedServerId = null;
+        _selectedServerName = null;
+        _manualServerSelection = false;
+      }
+      if (!enabled) {
+        final next = Map<String, String>.from(_pingResults.value);
+        next.remove(id);
+        next.remove(key);
+        _pingResults.value = next;
+      }
+    });
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(
+      'manualConfigDisabled',
+      _manualConfigEnabled.entries
+          .where((entry) => !entry.value)
+          .map((entry) => entry.key)
+          .toList(growable: false),
+    );
+    final enabledServers = _serverConfigs.where(_isConfigPingEnabled).toList(growable: false);
+    if (enabledServers.isNotEmpty) {
+      _startPingTests(enabledServers);
+    } else {
+      _stopPingTests();
+    }
+  }
+
+  void _stopPingTests() {
+    _pingRunId++;
+    final subscription = _pingSubscription;
+    _pingSubscription = null;
+    if (subscription != null) unawaited(subscription.cancel());
+    final completer = _pingCompleter;
+    if (completer != null && !completer.isCompleted) completer.complete();
+    if (mounted) setState(() => _pinging = false);
   }
 
   List<SingBoxServerConfig> _selectPingSample(
@@ -779,10 +839,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   ) {
     // Keep the source order. The first entries are the source's preferred
     // candidates; evenly sampling the whole feed was mixing in stale nodes.
-    return servers.take(_maxPingProbeCount).toList(growable: false);
+    return servers
+        .where(_isConfigPingEnabled)
+        .take(_maxPingProbeCount)
+        .toList(growable: false);
   }
 
   void _startPingTests(List<SingBoxServerConfig> servers) {
+    // Final safety gate: disabled manual profiles never enter the probe queue.
+    servers = servers.where(_isConfigPingEnabled).toList(growable: false);
     final previousSubscription = _pingSubscription;
     _pingSubscription = null;
     if (previousSubscription != null) {
@@ -1044,7 +1109,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     var visibleServers = iranOnly ? _iranServerConfigs : _serverConfigs;
     if (visibleServers.isEmpty) {
       await _refreshServers();
-
       if (!mounted) return;
     }
 
@@ -1154,6 +1218,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                               : 'سرور عمومی ${index + 1}';
 
                       final ping = pings[serverId] ?? pings[serverName];
+                      final manualEnabled = _isConfigPingEnabled(server);
 
                           final isConnectedServer =
                               _status == SingBoxConnectionStatus.connected &&
@@ -1167,6 +1232,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             selectedTileColor:
                                 const Color(0x2635D6A0),
                             onTap: () async {
+                              if (!_isConfigPingEnabled(server)) {
+                                ScaffoldMessenger.of(sheetContext).showSnackBar(
+                                  const SnackBar(content: Text('این کانفیگ غیرفعال است؛ ابتدا تیک آن را روشن کنید.')),
+                                );
+                                return;
+                              }
                               final messenger =
                                   ScaffoldMessenger.of(sheetContext);
 
@@ -1267,12 +1338,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                               textDirection: TextDirection.ltr,
                             ),
                             subtitle: Text(
-                              isConnectedServer
-                                  ? 'متصل • ${ping ?? 'پینگ ثبت نشده'}'
-                                  : (ping ??
-                                      (_pinging
-                                          ? 'در حال سنجش پینگ…'
-                                          : 'پینگ ثبت نشده')),
+                              !manualEnabled
+                                  ? 'غیرفعال • خارج از صف پینگ و اتصال'
+                                  : isConnectedServer
+                                      ? 'متصل • ${ping ?? 'پینگ ثبت نشده'}'
+                                      : (ping ??
+                                          (_pinging
+                                              ? 'در حال سنجش پینگ…'
+                                              : 'پینگ ثبت نشده')),
                               maxLines: 1,
                               softWrap: false,
                               overflow: TextOverflow.ellipsis,
@@ -1281,27 +1354,30 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             // ListTile gives trailing its intrinsic width, which
                             // can leave the title only a few pixels wide and make
                             // the server name render one character per line.
-                            trailing: SizedBox(
-                              width: 28,
-                              child: Center(
-                                child: isSelected
-                                    ? const Icon(
-                                        Icons.check_circle,
-                                        color: Color(0xFF35D6A0),
-                                      )
-                                    : Icon(
-                                        ping == null
-                                            ? Icons.public
-                                            : ping.contains('ناموفق')
-                                                ? Icons.error_outline
-                                                : Icons.speed_rounded,
-                                        size: 19,
-                                        color: ping != null && ping.contains('ناموفق')
-                                            ? Colors.orangeAccent
-                                            : const Color(0xFF35D6A0),
+                            trailing: _isManualConfig(server)
+                                ? SizedBox(
+                                    width: 48,
+                                    child: Checkbox(
+                                      value: _isConfigPingEnabled(server),
+                                      onChanged: (value) => _setManualConfigEnabled(
+                                        server, value ?? false,
                                       ),
-                              ),
-                            ),
+                                      activeColor: const Color(0xFF35D6A0),
+                                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                    ),
+                                  )
+                                : SizedBox(
+                                    width: 28,
+                                    child: Center(
+                                      child: isSelected
+                                          ? const Icon(Icons.check_circle, color: Color(0xFF35D6A0))
+                                          : Icon(
+                                              ping == null ? Icons.public : Icons.speed_rounded,
+                                              size: 19,
+                                              color: const Color(0xFF35D6A0),
+                                            ),
+                                    ),
+                                  ),
                           );
                     },
                   );
@@ -1380,12 +1456,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     });
 
     try {
-      if (_serverConfigs.isEmpty || automatic) {
+      if (_serverConfigs.isEmpty) {
         await _loadServerList();
       }
       if (!isCurrent()) return;
 
-      final imported = _serverConfigs;
+      final imported = _serverConfigs.where(_isConfigPingEnabled).toList(growable: false);
       if (imported.isEmpty) {
         setState(() => _message =
             'هیچ سرور قابل استفاده‌ای دریافت نشد. منابع فعال، لینک‌ها یا دسترسی اینترنت را بررسی کنید.');
@@ -1575,10 +1651,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
     return Scaffold(
       body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(24, 18, 24, 20),
-          child: Column(
-            children: [
+        child: LayoutBuilder(
+          builder: (context, constraints) => SingleChildScrollView(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: constraints.maxHeight),
+              child: IntrinsicHeight(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                  child: Column(
+                    children: [
               Row(
                 children: [
                   Container(
@@ -1812,7 +1893,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   height: 1.6,
                 ),
               ),
-            ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
           ),
         ),
       ),
