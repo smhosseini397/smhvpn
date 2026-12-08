@@ -68,6 +68,62 @@ void main() {
       expect(headers['Sec-Fetch-Mode'], 'navigate');
     });
 
+    test('accepts a pasted Xray JSON profile as a manual source', () async {
+      const xray = '''{
+        "remarks": "JSON VLESS",
+        "outbounds": [{
+          "protocol": "vless",
+          "settings": {"vnext": [{
+            "address": "85.133.161.168",
+            "port": 443,
+            "users": [{"id": "deadcde7-5ead-542b-9aaf-5e0d0426ff89", "encryption": "none"}]
+          }]},
+          "streamSettings": {
+            "network": "ws",
+            "security": "tls",
+            "tlsSettings": {
+              "serverName": "asset.aparat.com",
+              "pinnedPeerCertSha256": "fc0c5a6d1f82a4a1d2b01ff17aa0574a8a016cacce4b8d82a422765f0048a146"
+            },
+            "wsSettings": {
+              "path": "/pl/gb/10/l/w/RXLEvg1sIb3uJFm0",
+              "headers": {"Host": "vod.ufduiudud.site", "User-Agent": "SMH test"}
+            }
+          }
+        }]
+      }''';
+
+      final repository = ServerRepository();
+      final imported = await repository.fetchLinks(
+        includeMahsa: false,
+        includeOther: false,
+        customInputs: const [xray],
+      );
+      expect(imported, hasLength(1));
+      final root = jsonDecode(imported.single) as Map<String, dynamic>;
+      final outbound = (root['outbounds'] as List).single as Map<String, dynamic>;
+      expect(outbound['type'], 'vless');
+      expect(outbound['server'], '85.133.161.168');
+      expect((outbound['tls'] as Map)['certificate_pin_sha256'],
+          'fc0c5a6d1f82a4a1d2b01ff17aa0574a8a016cacce4b8d82a422765f0048a146');
+      expect((outbound['transport'] as Map)['headers']['Host'], 'vod.ufduiudud.site');
+      repository.close();
+    });
+
+    test('passes through native sing-box JSON manual profiles', () {
+      const singBoxJson = '''{
+        "outbounds": [{
+          "type": "vless",
+          "tag": "native-json",
+          "server": "node.example.net",
+          "server_port": 443,
+          "uuid": "deadcde7-5ead-542b-9aaf-5e0d0426ff89"
+        }]
+      }''';
+      final normalized = ServerRepository.normalizeManualJson(singBoxJson);
+      expect(jsonDecode(normalized), jsonDecode(singBoxJson));
+    });
+
     test('decodes base64 subscription payloads', () {
       const payload = 'vless://uuid@node.example.net:443#one\ntrojan://password@node2.example.net:443#two';
       final encoded = base64.encode(utf8.encode(payload));
