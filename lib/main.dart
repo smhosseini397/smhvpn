@@ -116,7 +116,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _includeIranBundle = true;
   bool _includeCustomInputs = true;
   List<String> _customInputs = <String>[];
-  final Map<String, bool> _manualConfigEnabled = <String, bool>{};
+  final Set<String> _disabledManualSubscriptions = <String>{};
   late Future<void> _settingsReady;
   Completer<void>? _pingCompleter;
   int _pingRunId = 0;
@@ -206,10 +206,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _includeIranBundle = prefs.getBool('includeIranBundle') ?? true;
       _includeCustomInputs = prefs.getBool('includeCustomInputs') ?? true;
       _customInputs = prefs.getStringList('customVpnInputs') ?? <String>[];
-      final savedManual = prefs.getStringList('manualConfigDisabled') ?? <String>[];
-      _manualConfigEnabled
+      _disabledManualSubscriptions
         ..clear()
-        ..addEntries(savedManual.map((name) => MapEntry(name, false)));
+        ..addAll(prefs.getStringList('manualSubscriptionDisabled') ?? <String>[]);
     });
   }
 
@@ -221,11 +220,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     await prefs.setBool('includeCustomInputs', _includeCustomInputs);
     await prefs.setStringList('customVpnInputs', _customInputs);
     await prefs.setStringList(
-      'manualConfigDisabled',
-      _manualConfigEnabled.entries
-          .where((entry) => !entry.value)
-          .map((entry) => entry.key)
-          .toList(growable: false),
+      'manualSubscriptionDisabled',
+      _disabledManualSubscriptions.toList(growable: false),
     );
   }
 
@@ -238,6 +234,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     var includeIran = _includeIranBundle;
     var includeCustom = _includeCustomInputs;
     final inputs = List<String>.from(_customInputs);
+    final disabledInputs = Set<String>.from(_disabledManualSubscriptions);
     final controller = TextEditingController();
 
     await showDialog<void>(
@@ -312,52 +309,77 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     const SizedBox(height: 12),
                     Text('لینک‌های اضافه‌شده (${inputs.length})'),
                     const SizedBox(height: 6),
-                    ...inputs.asMap().entries.map((entry) => Card(
-                      color: const Color(0xFF1B2942),
-                      child: ListTile(
-                        dense: true,
-                        minLeadingWidth: 0,
-                        title: Text(
-                          entry.value,
-                          maxLines: 2,
-                          softWrap: true,
-                          overflow: TextOverflow.ellipsis,
-                          textDirection: TextDirection.ltr,
-                          textAlign: TextAlign.left,
-                        ),
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (Uri.tryParse(entry.value)?.hasScheme == true &&
-                                (Uri.tryParse(entry.value)?.scheme == 'http' ||
-                                 Uri.tryParse(entry.value)?.scheme == 'https'))
+                    ...inputs.asMap().entries.map((entry) {
+                      final source = entry.value;
+                      final isEnabled = !disabledInputs.contains(source);
+                      final parsed = Uri.tryParse(source);
+                      final isSubscription = parsed != null &&
+                          (parsed.scheme == 'http' || parsed.scheme == 'https') &&
+                          parsed.host.isNotEmpty;
+                      return Card(
+                        color: const Color(0xFF1B2942),
+                        child: ListTile(
+                          dense: true,
+                          contentPadding: const EdgeInsetsDirectional.only(start: 6, end: 4),
+                          minLeadingWidth: 28,
+                          leading: Checkbox(
+                            value: isEnabled,
+                            activeColor: const Color(0xFF35D6A0),
+                            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            onChanged: (value) => setDialogState(() {
+                              if (value == true) {
+                                disabledInputs.remove(source);
+                              } else {
+                                disabledInputs.add(source);
+                              }
+                            }),
+                          ),
+                          title: Text(
+                            source,
+                            maxLines: 2,
+                            softWrap: true,
+                            overflow: TextOverflow.ellipsis,
+                            textDirection: TextDirection.ltr,
+                            textAlign: TextAlign.left,
+                          ),
+                          subtitle: Text(isEnabled ? 'فعال • در دریافت و پینگ' : 'غیرفعال • بدون دانلود و پینگ'),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (isSubscription)
+                                IconButton(
+                                  tooltip: 'به‌روزرسانی این ساب',
+                                  icon: const Icon(Icons.sync_rounded, color: Color(0xFF35D6A0)),
+                                  onPressed: isEnabled ? () async {
+                                    setState(() {
+                                      _includeMahsa = includeMahsa;
+                                      _includeOtherFree = includeOther;
+                                      _includeIranBundle = includeIran;
+                                      _includeCustomInputs = includeCustom;
+                                      _customInputs = List<String>.from(inputs);
+                                      _disabledManualSubscriptions
+                                        ..clear()
+                                        ..addAll(disabledInputs);
+                                    });
+                                    await _savePreferences();
+                                    _filterDisabledManualProfilesFromCurrentList();
+                                    if (dialogContext.mounted) Navigator.pop(dialogContext);
+                                    if (mounted) await _refreshServers();
+                                  } : null,
+                                ),
                               IconButton(
-                                tooltip: 'به‌روزرسانی ساب‌اسکریپشن',
-                                icon: const Icon(Icons.sync_rounded, color: Color(0xFF35D6A0)),
-                                onPressed: () async {
-                                  setState(() {
-                                    _includeMahsa = includeMahsa;
-                                    _includeOtherFree = includeOther;
-                                    _includeIranBundle = includeIran;
-                                    _includeCustomInputs = includeCustom;
-                                    _customInputs = List<String>.from(inputs);
-                                  });
-                                  await _savePreferences();
-                                  if (dialogContext.mounted) {
-                                    Navigator.pop(dialogContext);
-                                  }
-                                  if (mounted) await _refreshServers();
-                                },
+                                tooltip: 'حذف',
+                                icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+                                onPressed: () => setDialogState(() {
+                                  disabledInputs.remove(source);
+                                  inputs.removeAt(entry.key);
+                                }),
                               ),
-                            IconButton(
-                              tooltip: 'حذف',
-                              icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
-                              onPressed: () => setDialogState(() => inputs.removeAt(entry.key)),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
-                      ),
-                    )),
+                      );
+                    }),
                   ],
                   const SizedBox(height: 8),
                   const Text(
@@ -381,11 +403,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   _includeIranBundle = includeIran;
                   _includeCustomInputs = includeCustom;
                   _customInputs = List<String>.from(inputs);
+                  _disabledManualSubscriptions
+                    ..clear()
+                    ..addAll(disabledInputs.where(inputs.contains));
                   _manualServerSelection = false;
                   _selectedServerId = null;
                   _selectedServerName = null;
                 });
                 await _savePreferences();
+                _filterDisabledManualProfilesFromCurrentList();
                 if (dialogContext.mounted) Navigator.pop(dialogContext);
                 if (mounted) await _refreshServers();
               },
@@ -634,22 +660,98 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
+  void _filterDisabledManualProfilesFromCurrentList() {
+    final allowedSubscriptionIds = _includeCustomInputs
+        ? _customInputs
+            .where((source) => !_disabledManualSubscriptions.contains(source))
+            .map(_manualSubscriptionId)
+            .toSet()
+        : <String>{};
+    final removedIds = _customServerConfigs
+        .where((profile) => !allowedSubscriptionIds.contains(profile.subscriptionId))
+        .map((profile) => profile.id.toString())
+        .toSet();
+    if (removedIds.isEmpty) return;
+
+    setState(() {
+      _customServerConfigs = _customServerConfigs
+          .where((profile) => allowedSubscriptionIds.contains(profile.subscriptionId))
+          .toList(growable: false);
+      _serverConfigs = _serverConfigs
+          .where((profile) => !removedIds.contains(profile.id.toString()))
+          .toList(growable: false);
+      _serverCount = _serverConfigs.length;
+      if (!_isConnected && _selectedServerId != null && removedIds.contains(_selectedServerId)) {
+        _selectedServerId = null;
+        _selectedServerName = null;
+        _manualServerSelection = false;
+      }
+    });
+
+    // Cancel any already-running probe batch so a just-disabled source cannot
+    // receive another ping. While connected, do not start a fresh batch.
+    _stopPingTests();
+  }
+
+  String _manualSubscriptionId(String source) {
+    // Stable FNV-1a hash: unlike String.hashCode, this is deterministic across
+    // app launches and gives every manually-added source its own native group.
+    var hash = 2166136261;
+    for (final unit in source.codeUnits) {
+      hash = ((hash ^ unit) * 16777619) & 0xffffffff;
+    }
+    return 'smh-manual-$hash';
+  }
+
+  Future<List<SingBoxServerConfig>> _importManualSource(
+    String source,
+    String subscriptionId,
+  ) async {
+    final links = await _servers.fetchLinks(
+      limit: 160,
+      includeMahsa: false,
+      includeOther: false,
+      customInputs: <String>[source],
+    );
+    if (links.isEmpty) return <SingBoxServerConfig>[];
+
+    final jsonProfiles = links
+        .where((item) => item.trimLeft().startsWith('{'))
+        .toList(growable: false);
+    final shareLinks = links
+        .where((item) => !item.trimLeft().startsWith('{'))
+        .toList(growable: false);
+    final imported = <SingBoxServerConfig>[];
+
+    await _vpn.clearServerConfigs(subscriptionId: subscriptionId);
+    for (final profileJson in jsonProfiles) {
+      imported.addAll((await _vpn.importServerConfigs(
+        profileJson,
+        subscriptionId: subscriptionId,
+      )).cast<SingBoxServerConfig>());
+    }
+    if (shareLinks.isNotEmpty) {
+      imported.addAll((await _vpn.importServerConfigs(
+        shareLinks.join('\n'),
+        subscriptionId: subscriptionId,
+      )).cast<SingBoxServerConfig>());
+    }
+    return imported;
+  }
+
   Future<void> _loadServerList() async {
-    // Keep manually entered links in their own sing-box subscription so the
-    // dedicated switch can enable/disable them without affecting public feeds.
     final publicLinks = await _servers.fetchLinks(
       limit: 160,
       includeMahsa: _includeMahsa,
       includeOther: _includeOtherFree,
       includeIran: false,
     );
-    final customLinks = _includeCustomInputs && _customInputs.isNotEmpty
-        ? await _servers.fetchLinks(
-            limit: 160,
-            includeMahsa: false,
-            includeOther: false,
-            customInputs: _customInputs,
-          )
+    // Filter source URLs before any HTTP request. A disabled subscription is
+    // never downloaded and therefore cannot contribute profiles or ping jobs.
+    final enabledCustomInputs = _includeCustomInputs
+        ? _customInputs
+            .where((source) => !_disabledManualSubscriptions.contains(source))
+            .toList(growable: false)
         : <String>[];
     final iranLinks = _includeIranBundle
         ? await _servers.fetchIranLinks(limit: 120)
@@ -658,9 +760,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (!mounted) return;
 
     final hasPublicSources = _includeMahsa || _includeOtherFree;
-    final hasCustomSources = _includeCustomInputs && _customInputs.isNotEmpty;
+    final hasCustomSources = enabledCustomInputs.isNotEmpty;
 
-    if (publicLinks.isEmpty && customLinks.isEmpty && iranLinks.isEmpty &&
+    if (publicLinks.isEmpty && enabledCustomInputs.isEmpty && iranLinks.isEmpty &&
         hasPublicSources && _includeIranBundle) {
       setState(() {
         _message = _serverConfigs.isNotEmpty
@@ -675,29 +777,23 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           !_iranServerConfigs.any((iran) => iran.id.toString() == server.id.toString()) &&
           !_customServerConfigs.any((custom) => custom.id.toString() == server.id.toString())),
     );
-    var customImported = List<SingBoxServerConfig>.from(_customServerConfigs);
     var iranImported = List<SingBoxServerConfig>.from(_iranServerConfigs);
+    final customImported = <SingBoxServerConfig>[];
 
-    // A disabled source must contribute ZERO visible/automatic-connect nodes.
-    // Previously publicImported was initialized from the old combined list and
-    // remained populated when both public switches were off. This made manual-
-    // only mode show stale Mahsa/free nodes after refresh or app restart.
     if (!hasPublicSources) publicImported = <SingBoxServerConfig>[];
-    if (!hasCustomSources) customImported = <SingBoxServerConfig>[];
     if (!_includeIranBundle) iranImported = <SingBoxServerConfig>[];
 
-    if (_status != SingBoxConnectionStatus.connected) {
+    final isDisconnected = _status != SingBoxConnectionStatus.connected;
+    if (isDisconnected) {
       if (publicLinks.isNotEmpty || !hasPublicSources) {
         await _vpn.clearServerConfigs(subscriptionId: 'smh-public');
       }
-      if (customLinks.isNotEmpty || !hasCustomSources) {
-        await _vpn.clearServerConfigs(subscriptionId: 'smh-custom');
-        if (!hasCustomSources) customImported = <SingBoxServerConfig>[];
-      }
       if (!_includeIranBundle || iranLinks.isNotEmpty) {
         await _vpn.clearServerConfigs(subscriptionId: 'smh-iran');
-        if (!_includeIranBundle) iranImported = <SingBoxServerConfig>[];
       }
+      // Remove profiles imported by older app versions. New manual sources are
+      // stored separately so each URL can be independently enabled/disabled.
+      await _vpn.clearServerConfigs(subscriptionId: 'smh-custom');
     }
 
     if (publicLinks.isNotEmpty) {
@@ -706,28 +802,31 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         subscriptionId: 'smh-public',
       )).cast<SingBoxServerConfig>();
     }
-    if (customLinks.isNotEmpty) {
-      final jsonProfiles = customLinks
-          .where((item) => item.trimLeft().startsWith('{'))
-          .toList(growable: false);
-      final shareLinks = customLinks
-          .where((item) => !item.trimLeft().startsWith('{'))
-          .toList(growable: false);
-      final newlyImported = <SingBoxServerConfig>[];
-      for (final profileJson in jsonProfiles) {
-        newlyImported.addAll((await _vpn.importServerConfigs(
-          profileJson,
-          subscriptionId: 'smh-custom',
-        )).cast<SingBoxServerConfig>());
+
+    // Keep old profiles only for enabled sources whose refresh failed. Profiles
+    // belonging to disabled sources are intentionally excluded from this list.
+    final storedProfiles = await _vpn.getServerConfigs();
+    for (final source in _customInputs) {
+      final subscriptionId = _manualSubscriptionId(source);
+      final enabled = _includeCustomInputs &&
+          !_disabledManualSubscriptions.contains(source);
+      if (!enabled) {
+        if (isDisconnected) {
+          await _vpn.clearServerConfigs(subscriptionId: subscriptionId);
+        }
+        continue;
       }
-      if (shareLinks.isNotEmpty) {
-        newlyImported.addAll((await _vpn.importServerConfigs(
-          shareLinks.join('\n'),
-          subscriptionId: 'smh-custom',
-        )).cast<SingBoxServerConfig>());
+
+      final imported = await _importManualSource(source, subscriptionId);
+      if (imported.isNotEmpty) {
+        customImported.addAll(imported);
+      } else {
+        customImported.addAll(storedProfiles.where(
+          (profile) => profile.subscriptionId == subscriptionId,
+        ));
       }
-      customImported = newlyImported;
     }
+
     if (iranLinks.isNotEmpty) {
       iranImported = (await _vpn.importServerConfigs(
         iranLinks.join('\n'),
@@ -751,67 +850,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           : '${combined.length} سرور دریافت شد؛ ایران: ${iranImported.length}، منابع عمومی: ${publicImported.length}، دستی: ${customImported.length}؛ در حال سنجش تأخیر…';
     });
 
-    final pingable = combined.where(_isConfigPingEnabled).toList(growable: false);
-    if (pingable.isNotEmpty) {
-      _startPingTests(pingable);
+    // Only the combined profiles above enter the ping queue. Disabled manual
+    // sources were omitted before fetching and cannot reach this point.
+    if (combined.isNotEmpty) {
+      _startPingTests(combined);
     } else {
       _stopPingTests();
     }
   }
 
-  bool _isManualConfig(SingBoxServerConfig server) =>
-      _customServerConfigs.any((item) => item.id.toString() == server.id.toString());
-
-  String _manualConfigKey(SingBoxServerConfig server) =>
-      server.name.toString().trim();
-
-  bool _isConfigPingEnabled(SingBoxServerConfig server) {
-    if (!_isManualConfig(server)) return true;
-    return _manualConfigEnabled[_manualConfigKey(server)] ?? true;
-  }
-
-  Future<void> _setManualConfigEnabled(
-    SingBoxServerConfig server, bool enabled,
-  ) async {
-    final id = server.id.toString();
-    if (!enabled && _connectedServerId == id && _isConnected) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('ابتدا اتصال این کانفیگ را قطع کنید.')),
-        );
-      }
-      return;
-    }
-    final key = _manualConfigKey(server);
-    setState(() {
-      _manualConfigEnabled[key] = enabled;
-      if (!enabled && _selectedServerId == id) {
-        _selectedServerId = null;
-        _selectedServerName = null;
-        _manualServerSelection = false;
-      }
-      if (!enabled) {
-        final next = Map<String, String>.from(_pingResults.value);
-        next.remove(id);
-        next.remove(key);
-        _pingResults.value = next;
-      }
-    });
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setStringList(
-      'manualConfigDisabled',
-      _manualConfigEnabled.entries
-          .where((entry) => !entry.value)
-          .map((entry) => entry.key)
-          .toList(growable: false),
-    );
-    final enabledServers = _serverConfigs.where(_isConfigPingEnabled).toList(growable: false);
-    if (enabledServers.isNotEmpty) {
-      _startPingTests(enabledServers);
-    } else {
-      _stopPingTests();
-    }
-  }
+  // Individual manual servers inherit the enabled state of their source URL.
+  // Disabled source URLs are filtered before download/import in _loadServerList.
+  bool _isConfigPingEnabled(SingBoxServerConfig server) => true;
 
   void _stopPingTests() {
     _pingRunId++;
@@ -1207,7 +1257,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                               : 'سرور عمومی ${index + 1}';
 
                       final ping = pings[serverId] ?? pings[serverName];
-                      final manualEnabled = _isConfigPingEnabled(server);
 
                           final isConnectedServer =
                               _status == SingBoxConnectionStatus.connected &&
@@ -1221,12 +1270,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             selectedTileColor:
                                 const Color(0x2635D6A0),
                             onTap: () async {
-                              if (!_isConfigPingEnabled(server)) {
-                                ScaffoldMessenger.of(sheetContext).showSnackBar(
-                                  const SnackBar(content: Text('این کانفیگ غیرفعال است؛ ابتدا تیک آن را روشن کنید.')),
-                                );
-                                return;
-                              }
                               final messenger =
                                   ScaffoldMessenger.of(sheetContext);
 
@@ -1327,14 +1370,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                               textDirection: TextDirection.ltr,
                             ),
                             subtitle: Text(
-                              !manualEnabled
-                                  ? 'غیرفعال • خارج از صف پینگ و اتصال'
-                                  : isConnectedServer
-                                      ? 'متصل • ${ping ?? 'پینگ ثبت نشده'}'
-                                      : (ping ??
-                                          (_pinging
-                                              ? 'در حال سنجش پینگ…'
-                                              : 'پینگ ثبت نشده')),
+                              isConnectedServer
+                                  ? 'متصل • ${ping ?? 'پینگ ثبت نشده'}'
+                                  : (ping ??
+                                      (_pinging
+                                          ? 'در حال سنجش پینگ…'
+                                          : 'پینگ ثبت نشده')),
                               maxLines: 1,
                               softWrap: false,
                               overflow: TextOverflow.ellipsis,
@@ -1343,30 +1384,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             // ListTile gives trailing its intrinsic width, which
                             // can leave the title only a few pixels wide and make
                             // the server name render one character per line.
-                            trailing: _isManualConfig(server)
-                                ? SizedBox(
-                                    width: 48,
-                                    child: Checkbox(
-                                      value: _isConfigPingEnabled(server),
-                                      onChanged: (value) => _setManualConfigEnabled(
-                                        server, value ?? false,
+                            trailing: SizedBox(
+                              width: 28,
+                              child: Center(
+                                child: isSelected
+                                    ? const Icon(Icons.check_circle, color: Color(0xFF35D6A0))
+                                    : Icon(
+                                        ping == null ? Icons.public : Icons.speed_rounded,
+                                        size: 19,
+                                        color: const Color(0xFF35D6A0),
                                       ),
-                                      activeColor: const Color(0xFF35D6A0),
-                                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                    ),
-                                  )
-                                : SizedBox(
-                                    width: 28,
-                                    child: Center(
-                                      child: isSelected
-                                          ? const Icon(Icons.check_circle, color: Color(0xFF35D6A0))
-                                          : Icon(
-                                              ping == null ? Icons.public : Icons.speed_rounded,
-                                              size: 19,
-                                              color: const Color(0xFF35D6A0),
-                                            ),
-                                    ),
-                                  ),
+                              ),
+                            ),
                           );
                     },
                   );
