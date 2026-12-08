@@ -133,8 +133,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   DateTime? _connectedAt;
 
   Timer? _reconnectTimer;
-  bool _needsRefreshOnResume = false;
-  DateTime? _lastSuccessfulServerRefresh;
   int _reconnectAttempts = 0;
 
   @override
@@ -548,7 +546,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     try {
       await _loadServerList();
       if (mounted && _serverConfigs.isNotEmpty) {
-        _lastSuccessfulServerRefresh = DateTime.now();
         if (automatic) {
           setState(() => _message = '${_serverConfigs.length} سرور دریافت شد.');
         }
@@ -566,13 +563,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         });
       }
     }
-  }
-
-  String _formatRefreshTime(DateTime time) {
-    final local = time.toLocal();
-    final hour = local.hour.toString().padLeft(2, '0');
-    final minute = local.minute.toString().padLeft(2, '0');
-    return '$hour:$minute';
   }
 
   Future<void> _refreshIranBundle() async {
@@ -629,7 +619,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _iranServerConfigs = imported;
         _serverConfigs = combined;
         _serverCount = combined.length;
-        _lastSuccessfulServerRefresh = DateTime.now();
         _message = 'سرورهای ایران به‌روزرسانی شدند: ${imported.length} کانفیگ قابل‌خواندن.';
       });
       final pingable = combined.where(_isConfigPingEnabled).toList(growable: false);
