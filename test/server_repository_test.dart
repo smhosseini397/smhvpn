@@ -20,7 +20,7 @@ void main() {
       expect(ServerRepository.decodeFeed(payload), payload);
     });
 
-    test('converts Xray VLESS WebSocket TLS JSON to sing-box JSON', () {
+    test('converts Xray VLESS WebSocket TLS JSON and preserves handshake settings', () {
       const xray = '''{
         "remarks": "IR Netherlands",
         "outbounds": [{
@@ -35,13 +35,24 @@ void main() {
             "network": "ws",
             "security": "tls",
             "tlsSettings": {"serverName": "asset.aparat.com", "pinnedPeerCertSha256": "fc0c5a6d1f82a4a1d2b01ff17aa0574a8a016cacce4b8d82a422765f0048a146"},
-            "wsSettings": {"path": "/u/l/w/RXLEvg1sIb3uJFm0", "headers": {"Host": "vod.ufduiudud.site"}}
+            "wsSettings": {"path": "/u/l/w/RXLEvg1sIb3uJFm0", "headers": {
+              "Host": "vod.ufduiudud.site",
+              "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+              "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+              "Accept-Language": "de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7",
+              "Accept-Encoding": "gzip, deflate",
+              "Upgrade-Insecure-Requests": "1",
+              "Sec-Fetch-Dest": "document",
+              "Sec-Fetch-Mode": "navigate",
+              "Sec-Fetch-Site": "same-origin"
+            }}
           }
         }]
       }''';
       final decoded = jsonDecode(ServerRepository.decodeFeed(xray)) as Map<String, dynamic>;
       final outbound = (decoded['outbounds'] as List).first as Map<String, dynamic>;
       expect(outbound['type'], 'vless');
+      expect(outbound['tag'], 'IR Netherlands');
       expect(outbound['server'], '37.32.44.70');
       expect(outbound['server_port'], 443);
       final tls = outbound['tls'] as Map<String, dynamic>;
@@ -50,7 +61,11 @@ void main() {
       final transport = outbound['transport'] as Map<String, dynamic>;
       expect(transport['type'], 'ws');
       expect(transport['path'], '/u/l/w/RXLEvg1sIb3uJFm0');
-      expect((transport['headers'] as Map)['Host'], 'vod.ufduiudud.site');
+      final headers = transport['headers'] as Map<String, dynamic>;
+      expect(headers['Host'], 'vod.ufduiudud.site');
+      expect(headers['User-Agent'], contains('Chrome/120.0.0.0'));
+      expect(headers['Accept-Encoding'], 'gzip, deflate');
+      expect(headers['Sec-Fetch-Mode'], 'navigate');
     });
 
     test('decodes base64 subscription payloads', () {
