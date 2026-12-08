@@ -89,6 +89,10 @@ class ServerRepository {
           uri.host.isNotEmpty) {
         final body = await _fetchOne(value);
         if (body != null) _addDecoded(unique, body, limit);
+      } else if (value.startsWith('{')) {
+        final converted = _xrayJsonToSingBoxJson(value);
+        if (converted.isNotEmpty) unique.add(converted);
+        else _addDecoded(unique, value, limit);
       } else {
         _addDecoded(unique, value, limit);
       }
@@ -148,6 +152,12 @@ class ServerRepository {
   }
 
   void _addDecoded(Set<String> unique, String body, int limit) {
+    final trimmed = body.replaceFirst('\uFEFF', '').trim();
+    if (trimmed.startsWith('{')) {
+      final converted = _xrayJsonToSingBoxJson(trimmed);
+      if (converted.isNotEmpty) unique.add(converted);
+      return;
+    }
     final decoded = decodeFeed(body);
     for (final rawLine in decoded.split(RegExp(r'\r?\n'))) {
       final line = _cleanLine(rawLine);
@@ -193,6 +203,13 @@ class ServerRepository {
     final trimmed = body.replaceFirst('\uFEFF', '').trim();
     if (trimmed.isEmpty) return '';
 
+    // Accept a complete Xray JSON profile as a manual import. Convert supported
+    // VLESS outbounds to standard share links understood by the sing-box importer.
+    if (trimmed.startsWith('{')) {
+      final converted = _xrayJsonToSingBoxJson(trimmed);
+      if (converted.isNotEmpty) return converted;
+    }
+
     final uriPattern = RegExp(
       r'^(vless|vmess|trojan|ss|shadowsocks|hysteria2?|hy2|tuic|anytls|wireguard|wg|socks|socks5h?|socks4|tt)://',
       caseSensitive: false,
@@ -235,6 +252,102 @@ class ServerRepository {
       }
     }
     return decodedLines.join('\n');
+  }
+
+
+  static String _xrayJsonToSingBoxJson(String source) {
+    try {
+      final root = jsonDecode(source);
+      if (root is! Map<String, dynamic>) return '';
+      final rawOutbounds = root['outbounds'];
+      if (rawOutbounds is! List) return '';
+      final converted = <Map<String, dynamic>>[];
+      for (final raw in rawOutbounds) {
+        if (raw is! Map) continue;
+        final outbound = Map<String, dynamic>.from(raw);
+        if ((outbound['protocol'] ?? '').toString().toLowerCase() != 'vless') continue;
+        final settings = outbound['settings'];
+        if (settings is! Map) continue;
+        final vnext = settings['vnext'];
+        if (vnext is! List || vnext.isEmpty || vnext.first is! Map) continue;
+        final server = Map<String, dynamic>.from(vnext.first as Map);
+        final users = server['users'];
+        if (users is! List || users.isEmpty || users.first is! Map) continue;
+        final user = Map<String, dynamic>.from(users.first as Map);
+        final uuid = (user['id'] ?? '').toString();
+        final address = (server['address'] ?? '').toString();
+        final port = int.tryParse((server['port'] ?? '').toString());
+        if (uuid.isEmpty || address.isEmpty || port == null) continue;
+
+        final result = <String, dynamic>{
+          'type': 'vless',
+          'tag': (outbound['tag'] ?? root['remarks'] ?? 'Xray VLESS').toString(),
+          'server': address,
+          'server_port': port,
+          'uuid': uuid,
+          'packet_encoding': 'xudp',
+        };
+        if (user['flow'] != null && user['flow'].toString().isNotEmpty) {
+          result['flow'] = user['flow'].toString();
+        }
+
+        final stream = outbound['streamSettings'];
+        if (stream is Map) {
+          final network = (stream['network'] ?? 'tcp').toString().toLowerCase();
+          final security = (stream['security'] ?? 'none').toString().toLowerCase();
+          if (security == 'tls') {
+            final tlsSettings = stream['tlsSettings'];
+            final tls = <String, dynamic>{'enabled': true};
+            if (tlsSettings is Map) {
+              if (tlsSettings['serverName'] != null) {
+                tls['server_name'] = tlsSettings['serverName'].toString();
+              }
+              // Xray's pinnedPeerCertSha256 is a full-certificate SHA-256
+              // hex pin. sing-box's certificate_pin_sha256 uses the same hash.
+              final pin = tlsSettings['pinnedPeerCertSha256'];
+              if (pin is String && pin.trim().isNotEmpty) {
+                tls['certificate_pin_sha256'] = pin.trim();
+              }
+              if (tlsSettings['alpn'] is List) tls['alpn'] = tlsSettings['alpn'];
+            }
+            result['tls'] = tls;
+          } else if (security == 'reality') {
+            final realitySettings = stream['realitySettings'];
+            final reality = <String, dynamic>{'enabled': true};
+            if (realitySettings is Map) {
+              if (realitySettings['serverName'] != null) reality['server_name'] = realitySettings['serverName'].toString();
+              if (realitySettings['publicKey'] != null) reality['public_key'] = realitySettings['publicKey'].toString();
+              if (realitySettings['shortId'] != null) reality['short_id'] = realitySettings['shortId'].toString();
+            }
+            result['tls'] = reality;
+          }
+          if (network == 'ws') {
+            final wsSettings = stream['wsSettings'];
+            final transport = <String, dynamic>{'type': 'ws'};
+            if (wsSettings is Map) {
+              if (wsSettings['path'] != null) transport['path'] = wsSettings['path'].toString();
+              final headers = wsSettings['headers'];
+              if (headers is Map && headers['Host'] != null) {
+                transport['headers'] = <String, dynamic>{'Host': headers['Host'].toString()};
+              }
+            }
+            result['transport'] = transport;
+          } else if (network == 'grpc') {
+            final grpc = stream['grpcSettings'];
+            final transport = <String, dynamic>{'type': 'grpc'};
+            if (grpc is Map && grpc['serviceName'] != null) {
+              transport['service_name'] = grpc['serviceName'].toString();
+            }
+            result['transport'] = transport;
+          }
+        }
+        converted.add(result);
+      }
+      if (converted.isEmpty) return '';
+      return jsonEncode(<String, dynamic>{'outbounds': converted});
+    } catch (_) {
+      return '';
+    }
   }
 
   static String? _tryBase64(String value) {
