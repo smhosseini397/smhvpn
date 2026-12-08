@@ -91,8 +91,11 @@ class ServerRepository {
         if (body != null) _addDecoded(unique, body, limit);
       } else if (value.startsWith('{')) {
         final converted = _xrayJsonToSingBoxJson(value);
-        if (converted.isNotEmpty) unique.add(converted);
-        else _addDecoded(unique, value, limit);
+        if (converted.isNotEmpty) {
+          unique.add(converted);
+        } else {
+          _addDecoded(unique, value, limit);
+        }
       } else {
         _addDecoded(unique, value, limit);
       }
